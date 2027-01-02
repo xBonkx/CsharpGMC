@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
@@ -17,6 +18,7 @@ using GmcSmeta.Core;
 using GmcSmeta.Core.Db;
 using GmcSmeta.Core.Domain;
 using Microsoft.Data.SqlClient;
+using Microsoft.Win32.SafeHandles;
 
 namespace GmcSmeta.App.Checks;
 
@@ -119,16 +121,209 @@ internal sealed class RuntimeManagedReadOnlyHandshake
     private string FileName(string suffix)=>path+"."+suffix+".json";
     private static byte[] JsonBytes(Dictionary<string,object?> fields)=>
         Encoding.UTF8.GetBytes(JsonSerializer.Serialize(fields)+"\n");
-    private string Publish(string suffix,Dictionary<string,object?> data)
+    // A netonly/elevated token can default a new file to Administrators even
+    // inside a private directory. Pin its actual local user SID and a protected
+    // user/SYSTEM DACL at CREATE_NEW, before writing any signal bytes. Never
+    // rewrite an existing security descriptor or relax the host verifier.
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PrivateSecurityAttributes
     {
-        string dest=FileName(suffix);
-        SafePath(dest,false);Need(!File.Exists(dest)&&!Directory.Exists(dest),"CONSUMED_FILE");
-        byte[] bytes=JsonBytes(data);Need(bytes.Length<=MaxBytes,"OUTPUT_BOUND");
-        string tmp=dest+"."+Guid.NewGuid().ToString("N")+".tmp";
-        using(var s=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
-        {s.Write(bytes);s.Flush(true);}
+        public int Length;
+        public IntPtr Descriptor;
+        [MarshalAs(UnmanagedType.Bool)] public bool InheritHandle;
+    }
+
+    [DllImport("advapi32.dll",CharSet=CharSet.Unicode,SetLastError=true,ExactSpelling=true)]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        string sddl,uint revision,out IntPtr descriptor,IntPtr size);
+
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true,ExactSpelling=true)]
+    private static extern SafeFileHandle CreateFileW(string file,uint access,uint share,
+        ref PrivateSecurityAttributes attributes,uint disposition,uint flags,IntPtr template);
+
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true,ExactSpelling=true)]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateDirectoryW(string directory,ref PrivateSecurityAttributes attributes);
+
+    [DllImport("kernel32.dll",ExactSpelling=true)]
+    private static extern IntPtr LocalFree(IntPtr pointer);
+
+    private static SecurityIdentifier LocalUserSid()
+    {
+        using var identity=WindowsIdentity.GetCurrent();
+        return identity.User??throw new InvalidOperationException("MANAGED_READONLY:SID_REQUIRED");
+    }
+
+    private static SecurityIdentifier SystemSid()=>new(WellKnownSidType.LocalSystemSid,null);
+
+    private static PrivateSecurityAttributes PrivateAttributes(SecurityIdentifier sid,bool directory)
+    {
+        // Exactly the Forge private-file/dir allow-list; OICI only on directories.
+        string inherit=directory?"OICI":"";
+        string sddl=$"O:{sid.Value}D:P(A;{inherit};FA;;;{sid.Value})(A;{inherit};FA;;;SY)";
+        if(!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl,1,out var descriptor,IntPtr.Zero))
+            throw new Win32Exception(Marshal.GetLastWin32Error(),"MANAGED_READONLY:PRIVATE_DESCRIPTOR_REFUSED");
+        return new(){Length=Marshal.SizeOf<PrivateSecurityAttributes>(),Descriptor=descriptor,InheritHandle=false};
+    }
+
+    private static void VerifyCreatedPrivateAcl(FileSystemSecurity acl,SecurityIdentifier sid,bool directory)
+    {
+        var inherit=directory?InheritanceFlags.ContainerInherit|InheritanceFlags.ObjectInherit:InheritanceFlags.None;
+        var rules=acl.GetAccessRules(true,true,typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>().ToArray();
+        Need(acl.GetOwner(typeof(SecurityIdentifier)) is SecurityIdentifier owner && owner.Equals(sid) &&
+            acl.AreAccessRulesProtected && rules.Length==2 &&
+            rules.All(r=>r.AccessControlType==AccessControlType.Allow && !r.IsInherited &&
+                r.FileSystemRights==FileSystemRights.FullControl && r.InheritanceFlags==inherit &&
+                r.PropagationFlags==PropagationFlags.None) &&
+            rules.Select(r=>r.IdentityReference.Value).ToHashSet(StringComparer.Ordinal)
+                .SetEquals(new[]{sid.Value,SystemSid().Value}),"NEW_PRIVATE_ACL_REQUIRED");
+    }
+
+    private static void CreatePrivateDirectory(string dir,SecurityIdentifier sid)
+    {
+        SafePath(dir,false);
+        var attributes=PrivateAttributes(sid,directory:true);
+        try
+        {
+            if(!CreateDirectoryW(dir,ref attributes))
+                throw new Win32Exception(Marshal.GetLastWin32Error(),"MANAGED_READONLY:PRIVATE_DIRECTORY_CREATE_REFUSED");
+        }
+        finally { LocalFree(attributes.Descriptor); }
+        SafePath(dir,true);
+        VerifyCreatedPrivateAcl(new DirectoryInfo(dir).GetAccessControl(AccessControlSections.Owner|AccessControlSections.Access),
+            sid,directory:true);
+    }
+
+    private static FileStream CreatePrivateSignalFile(string file,SecurityIdentifier sid)
+    {
+        SafePath(file,false);
+        var attributes=PrivateAttributes(sid,directory:false);
+        SafeFileHandle handle;
+        try
+        {
+            // GENERIC_WRITE + READ_CONTROL, no sharing, CREATE_NEW, NORMAL.
+            handle=CreateFileW(file,0x40020000,0,ref attributes,1,0x80,IntPtr.Zero);
+            if(handle.IsInvalid)
+            {
+                int error=Marshal.GetLastWin32Error();handle.Dispose();
+                throw new Win32Exception(error,"MANAGED_READONLY:PRIVATE_FILE_CREATE_REFUSED");
+            }
+        }
+        finally { LocalFree(attributes.Descriptor); }
+        FileStream? stream=null;
+        try
+        {
+            stream=new FileStream(handle,FileAccess.Write,4096,isAsync:false);
+            // Verify on the still-exclusive handle, before writing data.
+            VerifyCreatedPrivateAcl(stream.GetAccessControl(),sid,directory:false);
+            return stream;
+        }
+        catch
+        {
+            if(stream is null)handle.Dispose();else stream.Dispose();
+            throw;
+        }
+    }
+
+    private static void VerifyPrivateSignalFile(string file,SecurityIdentifier sid)
+    {
+        SafePath(file,true);
+        VerifyCreatedPrivateAcl(new FileInfo(file).GetAccessControl(AccessControlSections.Owner|AccessControlSections.Access),
+            sid,directory:false);
+    }
+
+    private static void MovePrivateSignal(string tmp,string dest,SecurityIdentifier sid)
+    {
+        VerifyPrivateSignalFile(tmp,sid);
+        SafePath(dest,false);
+        // Same-directory move keeps the verified descriptor and never overwrites.
+        Need(string.Equals(Path.GetDirectoryName(tmp),Path.GetDirectoryName(dest),StringComparison.OrdinalIgnoreCase),
+            "PRIVATE_ATOMIC_MOVE_DIRECTORY_REQUIRED");
         File.Move(tmp,dest,false);
+        VerifyPrivateSignalFile(dest,sid);
+    }
+
+    private static string PublishPrivateBytes(string dest,byte[] bytes,SecurityIdentifier sid)
+    {
+        SafePath(dest,false);Need(!File.Exists(dest)&&!Directory.Exists(dest),"CONSUMED_FILE");
+        Need(bytes.Length is >0 and <=MaxBytes,"OUTPUT_BOUND");
+        string tmp=dest+"."+Guid.NewGuid().ToString("N")+".tmp";
+        using(var s=CreatePrivateSignalFile(tmp,sid))
+        {s.Write(bytes);s.Flush(true);}
+        MovePrivateSignal(tmp,dest,sid);
         return Hash(bytes);
+    }
+
+    private string Publish(string suffix,Dictionary<string,object?> data) =>
+        PublishPrivateBytes(FileName(suffix),JsonBytes(data),LocalUserSid());
+
+    // Bounded synthetic file/ACL check. No manifest, arbitrary path, SQL or
+    // Application instance; the caller must use an otherwise clean check host.
+    internal static int RunPrivatePublicationCheck()
+    {
+        string? dir=null;
+        var files=new List<string>();
+        bool created=false;
+        try
+        {
+            Need(OperatingSystem.IsWindows() &&
+                string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION")) &&
+                !RuntimeCostOpeningReadOnlyChecks.ManagedRequested,"PRIVATE_CHECK_OFFLINE_REQUIRED");
+            var sid=LocalUserSid();
+            dir=Path.GetFullPath(Path.Combine(Path.GetTempPath(),"gmc-managed-private-publish-"+Guid.NewGuid().ToString("N")));
+            CreatePrivateDirectory(dir,sid);created=true;
+            bool duplicateDir=false;
+            try { CreatePrivateDirectory(dir,sid); }
+            catch(Win32Exception ex) when(ex.NativeErrorCode==183) { duplicateDir=true; }
+            Need(duplicateDir,"PRIVATE_DIRECTORY_DUPLICATE_ACCEPTED");
+            foreach(string suffix in new[]{"ready","mounted","observed"})
+            {
+                string dest=Path.Combine(dir,"synthetic."+suffix+".json");
+                files.Add(dest);
+                byte[] bytes=JsonBytes(new(){["synthetic"]=true,["phase"]=suffix});
+                string expected=Hash(bytes);
+                Need(PublishPrivateBytes(dest,bytes,sid)==expected && FileHash(dest)==expected,
+                    "PRIVATE_SIGNAL_HASH_CHANGED");
+                VerifyPrivateSignalFile(dest,sid);
+                bool duplicateFile=false,duplicatePublish=false;
+                try { using var unexpected=CreatePrivateSignalFile(dest,sid); }
+                catch(Win32Exception ex) when(ex.NativeErrorCode is 80 or 183) { duplicateFile=true; }
+                try { PublishPrivateBytes(dest,JsonBytes(new(){["synthetic"]=false}),sid); }
+                catch(InvalidOperationException ex) when(ex.Message=="MANAGED_READONLY:CONSUMED_FILE") { duplicatePublish=true; }
+                Need(duplicateFile&&duplicatePublish&&FileHash(dest)==expected,"PRIVATE_SIGNAL_DUPLICATE_CHANGED");
+                string collision=Path.Combine(dir,"collision."+suffix+".tmp");
+                files.Add(collision);
+                using(var s=CreatePrivateSignalFile(collision,sid)){s.Write(bytes);s.Flush(true);}
+                bool duplicateMove=false;
+                try { MovePrivateSignal(collision,dest,sid); }
+                catch(IOException) { duplicateMove=true; }
+                Need(duplicateMove&&FileHash(collision)==expected&&FileHash(dest)==expected,"PRIVATE_MOVE_DUPLICATE_CHANGED");
+                VerifyPrivateSignalFile(dest,sid);VerifyPrivateSignalFile(collision,sid);
+            }
+            // Only our known synthetic names in the exact freshly created directory.
+            foreach(string file in files) File.Delete(file);
+            Directory.Delete(dir,false);created=false;
+            Console.WriteLine("MANAGED_PRIVATE_PUBLICATION_PASS owner=current_sid dacl=protected_user_system phases=3 duplicate_create=true duplicate_publish=true duplicate_move=true hash_exact=true no_sql=true no_wpf=true");
+            return 0;
+        }
+        catch(Exception ex)
+        {
+            Console.Error.WriteLine("MANAGED_PRIVATE_PUBLICATION_FAILED "+ex.GetType().Name+
+                (ex is Win32Exception native?" native="+native.NativeErrorCode:""));
+            return 1;
+        }
+        finally
+        {
+            if(created&&dir is not null)
+            {
+                // Nonrecursive cleanup of exact names only. On an unexpected
+                // artifact leave the synthetic directory for diagnosis.
+                try { foreach(string file in files) File.Delete(file);Directory.Delete(dir,false); }
+                catch(IOException) { }
+                catch(UnauthorizedAccessException) { }
+            }
+        }
     }
     private Dictionary<string,object?> Envelope(string suffix)=>new()
     {
@@ -391,7 +586,7 @@ internal sealed class RuntimeManagedReadOnlyHandshake
                 document.ObjectId==owner.ObjectId&&document.Positions==owner.PositionIds.Length&&
                 lease.Objects.Any(o=>o.Id==owner.ObjectId&&!o.Archived),"EXACT_ORDINARY_OWNER_REQUIRED");
             string profile=Path.Combine(directory,"profile-"+role);Need(!Directory.Exists(profile),"PROFILE_ALREADY_EXISTS");
-            Directory.CreateDirectory(profile);EstimateUiSettings.CheckProfileDirectory=profile;
+            CreatePrivateDirectory(profile,LocalUserSid());EstimateUiSettings.CheckProfileDirectory=profile;
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
             app=Program.CreateApplication();GridEditInteraction.Install();
             window=new MainWindow(lease){WindowState=WindowState.Normal,ShowActivated=true,ShowInTaskbar=false,Width=1280,Height=820};

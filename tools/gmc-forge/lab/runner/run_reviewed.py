@@ -128,6 +128,12 @@ def recipe_pin(r):
     return canonical_digest({k:r[k] for k in keys})
 
 
+def require_managed_fixture_name(a):
+    if a.case==OPENING.case and not a.simulated:
+        need(re.fullmatch(r"fixture-[a-f0-9]{32}",a.manifest.parent.name) is not None,
+             "REVIEWED_MANAGED_FIXTURE_NAME_REQUIRED")
+
+
 def validate_admission(admission, adapter):
     a=admission
     case_policy(a.case)
@@ -146,6 +152,7 @@ def validate_admission(admission, adapter):
     else:
         need(a in LIVE_ADMISSIONS and getattr(adapter,"simulated",None) is False and
              a.approval_sha in LIVE_ADAPTER_FACTORIES,"NO_REVIEWED_LIVE_ADMISSION_OR_BACKEND")
+    require_managed_fixture_name(a)
     root=rr.lab._no_reparse(a.repo)
     manifest=rr.lab._no_reparse(a.manifest)
     run=rr.lab._no_reparse(a.run_dir,missing_leaf=True)
@@ -287,6 +294,25 @@ def write_new(path,value):
     return hashlib.sha256(raw).hexdigest()
 
 
+def artifact_creators(a,adapter):
+    if a.case==OPENING.case and not a.simulated:
+        # Import the installed reviewed backend only after exact admission.
+        # A duck-typed adapter, subclass, absent method or failed verification
+        # must never fall back to inherited/default filesystem permissions.
+        from reviewed_backend import ReviewedBackend
+        need(type(adapter) is ReviewedBackend and adapter.a==a and
+             adapter.policy==OPENING and adapter.simulated is False,
+             "REVIEWED_MANAGED_PRIVATE_BACKEND_REQUIRED")
+        return (adapter.write_private_record,adapter.create_private_run_directory,
+                adapter.open_private_state)
+    return write_new,lambda path:path.mkdir(exist_ok=False),lambda path:path.open("xb")
+
+
+def consumed_after_error(consumed,live_marker_attempted,marker):
+    # Never stat an object whose privacy verification itself failed.
+    return bool(consumed or live_marker_attempted or (marker is not None and marker.exists()))
+
+
 def log_event(stream,state,role=None):
     row={"state":state,"utc":time_utc().isoformat()}
     if role is not None:
@@ -353,10 +379,12 @@ def execute_reviewed(a,adapter,*,recipe_provider=rr.recipe):
     own=[]
     finished=set()
     consumed=False
+    live_marker_attempted=False
     started=0
     try:
         policy=case_policy(a.case)
         marker=validate_admission(a,adapter)
+        save_record,create_directory,open_state=artifact_creators(a,adapter)
         verify_recipes(a,recipe_provider)
         specs=role_specs(a)
         proofs=[verify_harmless(a,adapter.harmless_role_preflight(a,spec),spec.role) for spec in specs]
@@ -369,10 +397,14 @@ def execute_reviewed(a,adapter,*,recipe_provider=rr.recipe):
             live=verify_native_j0(a,adapter.native_preflight(a))
         # Last exact recipe check before irreversible attempt consumption.
         verify_recipes(a,recipe_provider)
-        marker_sha=write_new(marker,immutable_marker(a,live,proofs))
+        marker_data=immutable_marker(a,live,proofs)
+        # A CREATE_NEW followed by a failed privacy proof is an unknown
+        # consumed attempt even if its restrictive ACL prevents stat/readback.
+        live_marker_attempted=managed and not a.simulated
+        marker_sha=save_record(marker,marker_data)
         consumed=True
-        a.run_dir.mkdir(exist_ok=False)
-        log=(a.run_dir/"state.jsonl").open("xb")
+        create_directory(a.run_dir)
+        log=open_state(a.run_dir/"state.jsonl")
         log_event(log,"ATTEMPT_CONSUMED")
         # No retry of a known prelaunch refusal; marker remains consumed.
         bind=adapter.revalidate(a,marker_sha)
@@ -380,9 +412,9 @@ def execute_reviewed(a,adapter,*,recipe_provider=rr.recipe):
              bind.get("wrapperSha256")==a.exact_wrapper_sha and bind.get("attemptSha256")==marker_sha,
              "POST_CONSUME_ARTIFACT_RECHECK_FAILED")
         for spec in specs:
-            spec.trace_dir.mkdir(exist_ok=False)
+            create_directory(spec.trace_dir)
             need(not spec.log_file.exists() and not spec.log_file.is_symlink(),"ROLE_LOG_ALREADY_EXISTS")
-            write_new(a.run_dir/f"role-{spec.role}-start.json",{"role":spec.role,"attemptSha256":marker_sha})
+            save_record(a.run_dir/f"role-{spec.role}-start.json",{"role":spec.role,"attemptSha256":marker_sha})
             # Mark as possibly started before invoking the adapter. A backend
             # exception after creation but before handle return remains unknown.
             log_event(log,"ROLE_START_REQUESTED",spec.role)
@@ -434,7 +466,7 @@ def execute_reviewed(a,adapter,*,recipe_provider=rr.recipe):
                 status=("NOT_WITNESSED_TIMING" if "NOT_WITNESSED_TIMING" in adapter.timing.values()
                         else "MANAGED_OPENING_OBSERVED")
         log_event(log,"INDEPENDENT_NATIVE_TERMINAL_PROOF_MATCHED")
-        write_new(a.run_dir/"terminal-evidence-summary.json",{"case":policy.case,"attemptSha256":marker_sha,"status":status,
+        save_record(a.run_dir/"terminal-evidence-summary.json",{"case":policy.case,"attemptSha256":marker_sha,"status":status,
                   "independentNativeProofSha256":terminal,"sessions":sessions,**counts,
                   "synthetic":a.simulated,"accepted":accepted})
         return {**base,"status":status,
@@ -450,8 +482,7 @@ def execute_reviewed(a,adapter,*,recipe_provider=rr.recipe):
                 except Exception:
                     pass
         consumed_here=consumed
-        if marker is not None and marker.exists():
-            consumed=True
+        consumed=consumed_after_error(consumed,live_marker_attempted,marker)
         if log is not None:
             try:
                 log_event(log,"HOLD_CONSUMED_NO_RETRY" if consumed else "REFUSED_BEFORE_ATTEMPT")

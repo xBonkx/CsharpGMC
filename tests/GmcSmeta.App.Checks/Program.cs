@@ -27,6 +27,7 @@ internal static class Program
         }
         return OwnedS01TabChecks.Run();
 #else
+        if (args is ["--managed-private-publication-check"]) return RuntimeManagedReadOnlyHandshake.RunPrivatePublicationCheck();
         if (args is ["--runtime-document-tree-menu-check"]) return RuntimeDocumentTreeMenuChecks.Run();
         if (args is ["--runtime-estimate-act-graph-scope-check"]) return RuntimeEstimateActGraphScopeChecks.Run();
         if (args is ["--runtime-live-tab-latency-check"]) return RuntimeLiveTabLatencyChecks.Run();

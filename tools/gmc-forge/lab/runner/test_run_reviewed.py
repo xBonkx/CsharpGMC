@@ -1,10 +1,13 @@
 """Synthetic orchestration only. No application, SQL, database or live fixture."""
+import ast
 from datetime import datetime, timezone
+import inspect
 from dataclasses import replace
 import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import run_reviewed as r
 
@@ -356,6 +359,78 @@ class ManagedRunTest(unittest.TestCase):
             recipe_pin_sha=r.recipe_pin(case.pin),manifest_sha=case.pin["manifestSha256"])
         case.adapter=ManagedAdapter()
         self.case=case
+
+    def test_live_managed_name_is_exact_and_synthetic_path_unchanged(self):
+        a=self.case.admission
+        r.require_managed_fixture_name(a)  # legacy synthetic fixture path
+        live=replace(a,simulated=False)
+        good=live.manifest.parent.parent/("fixture-"+"a"*32)/live.manifest.name
+        r.require_managed_fixture_name(replace(live,manifest=good))
+        for name in ("pair-"+"a"*32,"fixture-"+"A"*32,"fixture-"+"a"*31,
+                     "fixture-"+"a"*33,"fixture-"+"g"*32,"fixture-"+"a"*32+"-old"):
+            with self.subTest(name=name),self.assertRaisesRegex(r.Refused,"REVIEWED_MANAGED_FIXTURE_NAME_REQUIRED"):
+                r.require_managed_fixture_name(replace(live,manifest=good.parent.parent/name/good.name))
+
+    def test_live_creators_are_exact_reviewed_backend_methods_without_fallback(self):
+        # Inspect the live branch without registering or running a fake live admission.
+        tree=ast.parse(inspect.getsource(r.artifact_creators))
+        branch=tree.body[0].body[0]
+        self.assertIsInstance(branch,ast.If)
+        returned=branch.body[-1]
+        self.assertIsInstance(returned,ast.Return)
+        self.assertEqual([x.attr for x in returned.value.elts],
+            ["write_private_record","create_private_run_directory","open_private_state"])
+        from reviewed_backend import ReviewedBackend
+        self.assertEqual(tuple(inspect.signature(ReviewedBackend.write_private_record).parameters),("self","path","value"))
+        self.assertEqual(tuple(inspect.signature(ReviewedBackend.create_private_run_directory).parameters),("self","path"))
+        self.assertEqual(tuple(inspect.signature(ReviewedBackend.open_private_state).parameters),("self","path"))
+        fake=self.case.adapter
+        fake.simulated=False
+        for name in ("write_private_record","create_private_run_directory","open_private_state"):
+            setattr(fake,name,lambda *args:self.fail("unreviewed filesystem creator ran"))
+        with self.assertRaisesRegex(r.Refused,"REVIEWED_MANAGED_PRIVATE_BACKEND_REQUIRED"):
+            r.artifact_creators(replace(self.case.admission,simulated=False),fake)
+        self.assertFalse(self.case.marker.exists())
+        self.assertFalse(self.case.admission.run_dir.exists())
+
+    def test_all_orchestration_artifacts_use_selected_creators(self):
+        # Observe the actual synthetic orchestration, not a simulated live admission.
+        a=self.case.admission; events=[]
+        def save(path,value):
+            events.append(("record",path.name));return r.write_new(path,value)
+        def directory(path):
+            events.append(("dir",path.name));path.mkdir(exist_ok=False)
+        def state(path):
+            events.append(("state",path.name));return path.open("xb")
+        with patch.object(r,"artifact_creators",return_value=(save,directory,state)) as selected:
+            out=self.case.execute()
+        selected.assert_called_once_with(a,self.case.adapter)
+        self.assertEqual(out["status"],"SYNTHETIC_TERMINAL_MATCH",out)
+        self.assertEqual(events,[("record",r.rr.ATTEMPT_NAME),("dir",a.run_dir.name),
+            ("state","state.jsonl"),("dir","trace-a"),("record","role-a-start.json"),
+            ("dir","trace-b"),("record","role-b-start.json"),("record","terminal-evidence-summary.json")])
+
+    def test_verifier_refusal_after_creation_retains_marker_without_replay(self):
+        a=self.case.admission
+        def failing_save(path,value):
+            r.write_new(path,value)
+            raise r.Refused("PRIVATE_VERIFICATION_FAILED")
+        with patch.object(r,"artifact_creators",return_value=(failing_save,
+                lambda p:self.fail("run directory after marker proof failure"),
+                lambda p:self.fail("state after marker proof failure"))):
+            out=self.case.execute()
+        self.assertEqual(out["status"],"HOLD_CONSUMED_UNKNOWN")
+        self.assertTrue(out["attemptConsumed"]);self.assertFalse(out["retryAllowed"])
+        self.assertTrue(out["retainEvidence"]);self.assertTrue(self.case.marker.is_file())
+        self.assertFalse(a.run_dir.exists());self.assertNotIn("start-a",self.case.adapter.events)
+        evidence=self.case.marker.read_bytes()
+        again=self.case.execute()
+        self.assertEqual(again["reason"],"ATTEMPT_ALREADY_CONSUMED")
+        self.assertEqual(self.case.marker.read_bytes(),evidence)
+        # A failed private ACL proof can make even stat unavailable. Once the
+        # live exclusive create was attempted, unknown must be held without stat.
+        with patch.object(Path,"exists",side_effect=AssertionError("must not stat unknown marker")):
+            self.assertTrue(r.consumed_after_error(False,True,self.case.marker))
 
     def test_consumed_once_parallel_pair_nonzero_baseline(self):
         out=self.case.execute()

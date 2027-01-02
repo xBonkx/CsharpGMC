@@ -1,7 +1,9 @@
 """Synthetic gate-aware fixed backend, no real Popen, WPF, SQL or deployment."""
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 import json
+import hashlib
+import base64
 from pathlib import Path
 import tempfile
 import unittest
@@ -499,6 +501,188 @@ class ManagedBackendTest(unittest.TestCase):
                     backend._receive(h,"ready",b.time.monotonic()+1)
 
 
+
+@unittest.skipUnless(b.os.name=="nt","Windows creation-time security descriptors")
+class PrivateManagedOutputTest(unittest.TestCase):
+    def setUp(self):
+        from types import SimpleNamespace
+        self.temp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root=Path(self.temp.name).resolve()
+        self.fixture=self.root/"fixture"
+        self.repo=self.root/"repo"
+        self.repo.mkdir()
+        self.client=b.forge_client()
+        _,self.pairing=self.client.installed()
+        self.pairing.create_private_directory(self.fixture)
+        self.verify=self.client.private_verifier(self.fixture,self.repo,self.pairing)
+        self.verify(self.fixture,directory=True)
+        self.a=SimpleNamespace(run_dir=self.fixture/("forge-run-"+"a"*32),approval_sha=H("a"))
+        self.backend=object.__new__(b.ReviewedBackend)
+        self.backend.policy=b.OPENING
+        self.backend.simulated=False
+        self.backend.a=self.a
+        self.backend.fixture=self.fixture
+        self.backend._private_pairing=self.pairing
+        self.backend.private=self.verify
+        # Test only private file creation on disposable synthetic paths; never
+        # invoke a backend constructor or execute any admission/SQL/WPF route.
+        self.enterContext(patch.object(m,"LIVE_ADMISSIONS",[self.a]))
+        self.enterContext(patch.object(m,"LIVE_ADAPTER_FACTORIES",{self.a.approval_sha:None}))
+
+    def test_exact_record_state_and_run_directories_are_private_at_creation(self):
+        marker=self.fixture/rr.ATTEMPT_NAME
+        value={"test":"private ownership"}
+        digest=self.backend.write_private_record(marker,value)
+        self.assertEqual(digest,rr.digest(marker))
+        self.verify(marker)
+        self.backend.create_private_run_directory(self.a.run_dir)
+        for role in b.OPENING.roles:
+            trace=self.a.run_dir/f"trace-{role}"
+            self.backend.create_private_run_directory(trace)
+            self.verify(trace,directory=True)
+            record=self.a.run_dir/f"role-{role}-start.json"
+            self.backend.write_private_record(record,{"role":role})
+            self.verify(record)
+        state=self.a.run_dir/"state.jsonl"
+        with self.backend.open_private_state(state) as stream:
+            self.verify(state)
+            m.log_event(stream,"ATTEMPT_CONSUMED")
+        self.assertEqual(json.loads(state.read_bytes())["state"],"ATTEMPT_CONSUMED")
+        self.verify(state)
+        summary=self.a.run_dir/"terminal-evidence-summary.json"
+        self.backend.write_private_record(summary,{"syntheticTest":True})
+        self.verify(summary)
+        original=marker.read_bytes(),self.client.windows_sddl(marker)
+        with self.assertRaises((m.Refused,OSError)):self.backend.write_private_record(marker,{"modified":True})
+        self.assertEqual((marker.read_bytes(),self.client.windows_sddl(marker)),original)
+        with self.assertRaises((m.Refused,OSError)):self.backend.create_private_run_directory(self.a.run_dir)
+        with self.assertRaises((m.Refused,OSError)):self.backend.open_private_state(state)
+        for invalid in (self.fixture/"unreviewed.json",self.root/"elsewhere.json",self.repo/"blocked.json"):
+            with self.assertRaises(m.Refused):self.backend.write_private_record(invalid,value)
+            self.assertFalse(invalid.exists())
+        self.backend.simulated=True
+        with self.assertRaises(m.Refused):self.backend.write_private_record(marker,value)
+
+    def test_new_verification_refusal_retains_marker_without_repair(self):
+        marker=self.fixture/rr.ATTEMPT_NAME
+        def private(path,directory=False):
+            if path==marker:raise m.Refused("TEST_PRIVACY_REFUSED")
+            self.verify(path,directory)
+        self.backend.private=private
+        with self.assertRaisesRegex(m.Refused,"TEST_PRIVACY_REFUSED"):
+            self.backend.write_private_record(marker,{"test":True})
+        # The exclusive creation succeeded. Never delete or rewrite the
+        # consumed marker, even if a subsequent verifier refuses.
+        self.assertTrue(marker.exists())
+        self.assertEqual(marker.read_bytes(),b"")
+        self.verify(marker)
+        before=self.client.windows_sddl(marker)
+        self.backend.private=self.verify
+        with self.assertRaises((m.Refused,OSError)):self.backend.write_private_record(marker,{"test":False})
+        self.assertEqual(marker.read_bytes(),b"")
+        self.assertEqual(self.client.windows_sddl(marker),before)
+
+    def test_private_atomic_gate_no_overwrite_and_stale_temp_refused(self):
+        gate=self.fixture/"role-a-gate.json"
+        value={"gate":"test"}
+        digest=self.backend._publish_private_record(gate,value)
+        self.verify(gate)
+        self.assertEqual(digest,rr.digest(gate))
+        self.assertFalse(gate.with_suffix(".tmp").exists())
+        before=gate.read_bytes(),self.client.windows_sddl(gate)
+        with self.assertRaises((m.Refused,OSError)):self.backend._publish_private_record(gate,{"gate":"bad"})
+        self.assertEqual((gate.read_bytes(),self.client.windows_sddl(gate)),before)
+        other=self.fixture/"role-b-gate.json"
+        temporary=other.with_suffix(".tmp")
+        b._write_private_record(temporary,value,self.pairing,self.verify)
+        before=temporary.read_bytes(),self.client.windows_sddl(temporary)
+        with self.assertRaises((m.Refused,OSError)):self.backend._publish_private_record(other,{"gate":"bad"})
+        self.assertFalse(other.exists())
+        self.assertEqual((temporary.read_bytes(),self.client.windows_sddl(temporary)),before)
+
+    def _check_powershell_creation(self,shell,name):
+        import subprocess
+        import base64
+        path=self.fixture/(name+".log")
+        arg=base64.b64encode(str(path).encode("utf-8")).decode("ascii")
+        source=b.PRIVATE_OUTPUT_PS+r"""
+$ErrorActionPreference='Stop'
+$path=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('ARG'))
+try {
+    $stream=New-ManagedPrivateOutput $path
+    try {
+        $raw=[Text.Encoding]::ASCII.GetBytes('synthetic-only')
+        $stream.Write($raw,0,$raw.Length)
+        $stream.Flush($true)
+    } finally {$stream.Dispose()}
+} catch {exit 17}
+""".replace("ARG",arg)
+        argv=[str(shell),"-NoProfile","-NonInteractive","-EncodedCommand",base64.b64encode(source.encode("utf-16le")).decode("ascii")]
+        result=subprocess.run(argv,capture_output=True,timeout=30,check=False)
+        self.assertEqual(result.returncode,0,result.stderr.decode("utf-8","replace"))
+        self.verify(path)
+        self.assertEqual(path.read_bytes(),b"synthetic-only")
+        before=path.read_bytes(),self.client.windows_sddl(path)
+        self.assertEqual(subprocess.run(argv,capture_output=True,timeout=30).returncode,17)
+        self.assertEqual((path.read_bytes(),self.client.windows_sddl(path)),before)
+        if name=="winps":
+            # The pinned launcher uses ordinary cmd redirection to our
+            # already private exclusive-created log; no launcher/app here.
+            _,cmd=rr.system_binaries()
+            # cmd's /s /c grammar is not the CRT argv quoting grammar.
+            # Supply the exact command line like the pinned launcher does.
+            result=subprocess.run(f'"{cmd}" /d /s /c "echo private-log > "{path}""',
+                                  executable=str(cmd),capture_output=True,timeout=30)
+            self.assertEqual(result.returncode,0,result.stderr.decode("utf-8","replace"))
+            self.assertEqual(path.read_bytes().strip(),b"private-log")
+            self.verify(path)
+            self.assertEqual(self.client.windows_sddl(path),before[1])
+
+    def test_winps_role_output_create_new_keeps_private_owner_on_redirect(self):
+        shell,_=rr.system_binaries()
+        self._check_powershell_creation(shell,"winps")
+
+    def test_pwsh_native_output_create_new_has_exact_private_owner(self):
+        import shutil
+        shell=shutil.which("pwsh.exe")
+        if not shell:self.skipTest("pwsh is unavailable")
+        self._check_powershell_creation(Path(shell),"pwsh")
+
+    def test_harmless_owner_proof_is_exclusive_private_and_bound_to_role_gate(self):
+        gate=self.backend._gate_path("harmless","a")
+        digest=self.backend._publish_private_record(gate,{"gate":"a"})
+        probe=self.backend._harmless_probe("a")
+        with self.assertRaises((ValueError,OSError)):self.backend._verify_harmless_owner_probe("a")
+        with b._new_private_stream(probe,self.pairing,self.verify) as stream:
+            stream.write(digest.encode("ascii"))
+        self.assertEqual(self.backend._verify_harmless_owner_probe("a"),b.hashlib.sha256(digest.encode("ascii")).hexdigest())
+        with self.assertRaises((m.Refused,OSError)):b._new_private_stream(probe,self.pairing,self.verify)
+        other=self.backend._gate_path("harmless","b")
+        self.backend._publish_private_record(other,{"gate":"b"})
+        wrong=self.backend._harmless_probe("b")
+        with b._new_private_stream(wrong,self.pairing,self.verify) as stream:
+            stream.write(digest.encode("ascii"))
+        with self.assertRaisesRegex(m.Refused,"HARMLESS_OWNER_PROOF_GATE_MISMATCH"):
+            self.backend._verify_harmless_owner_probe("b")
+        actual_verify=self.backend.private
+        def private(path,directory=False):
+            if path==probe:raise m.Refused("OWNER_PROBE_ACL_MISMATCH")
+            actual_verify(path,directory)
+        self.backend.private=private
+        with self.assertRaisesRegex(m.Refused,"OWNER_PROBE_ACL_MISMATCH"):
+            self.backend._verify_harmless_owner_probe("a")
+
+    def test_both_fixed_scripts_use_creation_time_owner_before_output(self):
+        self.assertLess(b.ROLE_PS.index("New-ManagedPrivateOutput $p.privateProbe"),b.ROLE_PS.index("& $p.launcher"))
+        self.assertTrue(b.ROLE_PS.startswith(b.PRIVATE_OUTPUT_PS))
+        self.assertTrue(b.NATIVE_PS.startswith(b.PRIVATE_OUTPUT_PS))
+        self.assertLess(b.ROLE_PS.index("New-ManagedPrivateOutput $p.log"),b.ROLE_PS.index("& $p.launcher"))
+        self.assertIn("$out=New-ManagedPrivateOutput $p.output",b.NATIVE_PS)
+        self.assertNotIn("Set-Acl",b.ROLE_PS+b.NATIVE_PS)
+        self.assertNotIn("[IO.File]::Open($p.output",b.NATIVE_PS)
+
+
 class PrivateDesktopWitnessTest(unittest.TestCase):
     def test_unique_exact_private_desktop_only(self):
         a="GmcIsolatedQa_"+"a"*32;bname="GmcIsolatedQa_"+"b"*32
@@ -797,6 +981,235 @@ class ReconciliationTest(unittest.TestCase):
                     dict(snapshot,snapshotClaimCount=1,claims=[dict(claimId="9"*32,readMechanisms=[],
                         writeMechanisms=[rr.managed.MECHANISM])])):
             with self.assertRaises(m.Refused):b._reconciliation_snapshot(self.meta,bad,current)
+
+
+class PreAdmitReconciliationTest(unittest.TestCase):
+    """Synthetic exact-case proof only: no SQL, Windows process launch or receipt writer."""
+    def setUp(self):
+        from test_role_recipe import managed_fixture
+        from dataclasses import replace
+        from unittest.mock import patch
+        self.temp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.fixture=Path(self.temp.name).resolve()/"pair-reviewed-test"
+        self.fixture.mkdir()
+        self.run=self.fixture/("forge-run-"+"6"*32);self.run.mkdir()
+        self.dirs=(self.run.name,self.run.name+"/trace-a",self.run.name+"/trace-b")
+        for d in self.dirs[1:]: (self.fixture/d).mkdir()
+        self.files=[];self.proofs=[]
+        self.private=lambda *_args,**_kw:None
+        self.legacy=lambda *_args,**_kw:None
+        def hist(name,data,legacy=True):
+            path=self.fixture/name
+            raw=data if isinstance(data,bytes) else m.record_bytes(data)
+            path.write_bytes(raw)
+            sha=hashlib.sha256(raw).hexdigest()
+            self.files.append((name,sha,legacy))
+            return sha
+        def ext(key,data):
+            name="review-"+key+".json";path=self.fixture.parent/name
+            sha=m.write_new(path,data);self.proofs.append((key,name,sha));return sha
+        self.meta=managed_fixture(owner="pc2")
+        self.meta["productSha"]=self.meta["toolingSha"]
+        self.meta["roles"]["b"]["baseline"]=self.meta["roles"]["a"]["baseline"]
+        target=self.meta["target"]
+        target["approvedTargetSha256"]=hist("approved-target.json",{"test":True},False)
+        reviewed=hist("admission-approval.json",{"test":True},False)
+        for role,row in self.meta["roles"].items():
+            row["casePayload"]["sha256"]=hist(row["casePayload"]["basename"],rr.owner_payload(self.meta,role),False)
+        manifest=hist(rr.lab.MANIFEST,self.meta,False)
+        baseline=self.meta["roles"]["a"]["baseline"]
+        cursor=dict(Journal=baseline["journalCount"],CT=baseline["ctVersion"],TrackingBegin=baseline["trackingBegin"],
+                    JournalObject=baseline["journalTableObjectId"])
+        owner=dict(Status="NATIVE_READONLY_OWNER_OBSERVED",Complete=True,BusinessTableCount=40,
+                   ExecutionAllowed=False,CurrentPass=False,
+                   **{k[0].upper()+k[1:]:baseline[k] for k in ("ownerNamespaceProofSha256","ownerFingerprintSha256",
+                       "targetRowsSha256","collateralSha256")})
+        self.window=dict(cursor,Phase="checkpoint",Status="NATIVE_JOURNAL_OBSERVED",OwnerObservation=owner,
+            ExecutionAllowed=False,CurrentPass=False,Operations=[],PrefixCount=cursor["Journal"],BaseCT=cursor["CT"],
+            PriorJournalPrefixSha256=baseline["priorJournalPrefixSha256"],ReadOnlyRoster=dict(cursor,
+                Status="NATIVE_READONLY_SESSION_ROSTER_OBSERVED",ExecutionAllowed=False,CurrentPass=False,Participants=[]))
+        before=hist("native-checkpoint.json",self.window)
+        now=datetime(2027,1,2,2,1,27,tzinfo=timezone.utc)
+        self.claims=[self.meta["roles"][role]["runId"] for role in m.OPENING.roles]
+        ident=[target[k] for k in ("databaseGuid","deployment","epoch")]
+        self.record=dict(case=m.OPENING.case,once=True,synthetic=False,roles=list(m.OPENING.roles),
+            roleTargets=m.OPENING.targets(),repoSha=self.meta["productSha"],manifestSha256=manifest,
+            identityGuidDeploymentEpoch=ident,claims=self.claims,approvedTargetSha256=target["approvedTargetSha256"],
+            reviewedApprovalSha256=reviewed,runDirectoryName=self.run.name,liveCheckpointSha256=before,
+            consumedAtUtc=now.isoformat())
+        marker=hist(rr.ATTEMPT_NAME,self.record)
+        hist("run-attempt.json",dict(OuterAttemptSha256=marker,ManifestSha256=manifest,RepoSha=self.meta["toolingSha"],
+            Roles=list(m.OPENING.roles),Case=m.OPENING.case,RoleTargets=m.OPENING.targets(),
+            DatabaseGuid=ident[0],DeploymentId=ident[1],Epoch=ident[2]))
+        steps=[("ATTEMPT_CONSUMED",None),("ROLE_START_REQUESTED","a"),("ROLE_STARTED","a"),
+               ("ROLE_START_REQUESTED","b"),("ROLE_STARTED","b"),("HOLD_CONSUMED_NO_RETRY",None)]
+        hist(self.run.name+"/state.jsonl",b"".join(m.record_bytes(dict(state=step,utc=(now+timedelta(seconds=i)).isoformat(),
+            **({"role":role} if role else {}))) for i,(step,role) in enumerate(steps)))
+        for role in m.OPENING.roles:
+            row=self.meta["roles"][role]
+            hist(self.run.name+f"/role-{role}-start.json",dict(role=role,attemptSha256=marker))
+            hist(self.run.name+f"/role-{role}.log",b"")
+            hist(f"role-{role}-gate.json",dict(protocol=b.PROTOCOL,purpose="role",gateToken="4"*32,
+                case=m.OPENING.case,role=role,repoSha=self.meta["toolingSha"],manifestSha256=manifest,attemptSha256=marker))
+        a=self.meta["roles"]["a"]
+        ready=dict(schema="gmc-forge.managed-readonly-ready.v1",runId=a["runId"],role="a",
+            casePayloadSha256=a["casePayload"]["sha256"],childPid=12345,childStartUtcTicks=99,childNonce="9"*32,
+            status="READY_NO_SQL",executableSha256=self.meta["executableSha256"],assemblySha256=self.meta["assemblySha256"],
+            createdAtUtc=(now+timedelta(seconds=4)).isoformat(),deadlineUtc=(now+timedelta(seconds=94)).isoformat())
+        hist("owner-a.json.ready.json",ready)
+        self.closed=dict(self.window,Phase="closed")
+        closed=ext("closed",self.closed)
+        self.snapshot_utc=(now+timedelta(seconds=10)).isoformat()
+        claims=[]
+        for role in m.OPENING.roles:
+            row=self.meta["roles"][role];doc=row["baseline"]["owner"]["documentIds"][0]
+            claims.append(dict(id=row["taskId"],claimId=row["runId"],repoSha=self.meta["toolingSha"],domain="acceptance",
+                owner="pc2",scopeConfirmed=True,writeMechanisms=[],readMechanisms=[rr.managed.MECHANISM,f"qa-testhome-193-doc{doc}"]))
+        self.snapshot=dict(status="VERIFIED_INTERNAL_SNAPSHOT",claimsComplete=True,snapshotVerified=True,
+            configuredOwner="pc2",repoSha=self.meta["toolingSha"],snapshotClaimCount=2,claims=claims,
+            snapshotDigest=H("f"),currentPass=False,executionAllowed=False)
+        historical=ext("snapshot",dict(consumedMarkerSha256=marker,independentClosedSha256=closed,
+            observedAtUtc=self.snapshot_utc,snapshot=self.snapshot))
+        self.process_utc=(now+timedelta(seconds=20)).isoformat()
+        self.process=dict(schema="gmc-forge.pc2-closed-process-inventory.v1",observedAtUtc=self.process_utc,
+            clientMachine="WIN-03810OJ4GLM",fixture=str(self.fixture),knownAProcessId=12345,knownAStartUtcTicks=99,
+            knownAProcessStillPresent=False,knownAIdentityExited=True,historicalProcessIdentityComplete=False,
+            appCheckProcessCount=0,consumedOwnedRunnerProcessCount=0,unreadableCandidateShellCount=0,
+            observerAncestorCount=4,currentNoLocalClients=True,noSqlOrWpfStarted=True)
+        inventory=ext("process",self.process)
+        self.approval_utc=(now+timedelta(seconds=30)).isoformat()
+        self.approval=dict(schema=b.PRE_ADMIT_APPROVAL_SCHEMA,fixtureName=self.fixture.name,runName=self.run.name,
+            reviewId="synthetic-review",markerSha256=marker,manifestSha256=manifest,historicalRepoSha=self.meta["toolingSha"],
+            nativeBeforeSha256=before,independentNativeClosedSha256=closed,historicalRegistryArtifactSha256=historical,
+            historicalRegistrySnapshotSha256=self.snapshot["snapshotDigest"],observedCurrentProcessInventorySha256=inventory,
+            historicalProcessIdentityComplete=False,knownAIdentityExited=True,nativeNoWrite=True,accepted=False,
+            taskAcceptanceVerified=False,synthetic=False,retryAllowed=False,userApprovalScope="test-only",
+            userApprovalUtc=self.approval_utc)
+        ext("approval",self.approval)
+        self.case=replace(b.PRE_ADMIT_CASE,fixture=self.fixture,run_name=self.run.name,
+            repo_sha=self.meta["toolingSha"],claims=tuple(self.claims),files=tuple(self.files),dirs=self.dirs,
+            proof_files=tuple(self.proofs),snapshot_digest=self.snapshot["snapshotDigest"],snapshot_utc=self.snapshot_utc,
+            process_utc=self.process_utc,approval_utc=self.approval_utc,approval_scope="test-only",review_id="synthetic-review")
+        self.patch=patch.object(b,"PRE_ADMIT_CASE",self.case);self.patch.start();self.addCleanup(self.patch.stop)
+
+    def history(self):
+        return b._reconciliation_history(self.fixture,self.private,self.legacy)
+
+    def test_exact_pre_admit_receipt_is_not_acceptance_or_retry(self):
+        run,meta,bindings,processes,observed=self.history()
+        self.assertEqual(processes,[(12345,99)])
+        self.assertFalse(bindings["historicalProcessIdentityComplete"])
+        self.assertEqual(bindings["unknownHistoricalIdentities"],["a-host","b-host","b-child"])
+        self.assertEqual(bindings["historicalRegistryObservationPhase"],"after_hold_before_release")
+        self.assertNotIn("historicalLeaseScopeSha256",bindings)
+        self.assertTrue(bindings["nativeNoWrite"])
+        self.assertEqual(run,self.run)
+        receipt=dict(schema="gmc-forge.managed-readonly-reconciliation-receipt.v1",status="RECONCILED_NO_WRITE",
+            case=m.OPENING.case,accepted=False,taskAcceptanceVerified=False,synthetic=False,retryAllowed=False,
+            bindings=bindings,reviewRegistryRepoSha="9"*40,reviewRegistrySnapshotSha256=H("8"),recordedUtc=self.approval_utc)
+        path=run/b.RECONCILIATION_NAME
+        with self.assertRaisesRegex(m.Refused,"PREVIOUS_ATTEMPT_UNRESOLVED"):
+            b._validate_pre_admit_ledger_receipt(self.case,{"new-role"},self.private,self.legacy)
+        visits=[]
+        def priv(candidate,directory=False):
+            visits.append(("private",candidate,directory))
+            self.assertEqual(candidate,path);self.assertFalse(directory)
+        def legacy(candidate,directory=False):
+            visits.append(("historical-parent",candidate,directory))
+            self.assertEqual(candidate,run);self.assertTrue(directory)
+        receipt_private=b._pre_admit_receipt_private(self.case,path,priv,legacy)
+        class Pairing:
+            def create_private_file(self,where):
+                import os
+                return os.open(where,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+        # Simulated creation path: historical ACL only for this exact parent,
+        # ordinary private verification for the new receipt on its own handle.
+        b._write_private_record(path,receipt,Pairing(),receipt_private)
+        self.assertEqual(visits,[("historical-parent",run,True),("private",path,False),("private",path,False)])
+        with self.assertRaises(m.Refused):receipt_private(self.fixture,directory=True)
+        with self.assertRaises(m.Refused):receipt_private(run/"other.json")
+        with self.assertRaises(m.Refused):b._pre_admit_receipt_private(self.case,run/"other.json",priv,legacy)
+        self.assertEqual(b._read_reconciliation_receipt(self.fixture,self.private,self.legacy),receipt)
+        self.assertEqual(b._validate_pre_admit_ledger_receipt(self.case,{"new-role"},self.private,self.legacy),receipt)
+        with self.assertRaisesRegex(m.Refused,"CLAIM_ALREADY_CONSUMED"):
+            b._validate_pre_admit_ledger_receipt(self.case,{self.claims[0]},self.private,self.legacy)
+        for key in ("accepted","taskAcceptanceVerified","retryAllowed","synthetic"):
+            path.write_bytes(m.record_bytes(dict(receipt,**{key:True})))
+            with self.subTest(key=key),self.assertRaises(m.Refused):
+                b._read_reconciliation_receipt(self.fixture,self.private,self.legacy)
+        path.write_bytes(m.record_bytes(receipt))
+        with self.assertRaises(FileExistsError):m.write_new(path,receipt)
+        self.assertFalse((run/"terminal-evidence-summary.json").exists())
+
+    def test_historical_exact_path_and_artifacts(self):
+        for name,_,_ in self.files:
+            path=self.fixture/name;old=path.read_bytes()
+            path.write_bytes(old+b" ")
+            with self.subTest(name=name),self.assertRaises(m.Refused):self.history()
+            path.write_bytes(old)
+        for key,name,_ in self.proofs:
+            path=self.fixture.parent/name;old=path.read_bytes();path.write_bytes(old+b" ")
+            with self.subTest(key=key),self.assertRaises(m.Refused):self.history()
+            path.write_bytes(old)
+        for name in ("owner-b.json.ready.json","owner-a.json.admit.json","owner-b.json.admit.json",
+                     "owner-a.json.mounted.json","owner-b.json.observe.json","owner-a.json.observed.json",
+                     "owner-b.json.close.json","native-mounted.json","native-closed.json",
+                     "owner-b.json.ready.tmp",self.run.name+"/terminal-evidence-summary.json"):
+            path=self.fixture/name;path.write_bytes(b"{}")
+            with self.subTest(name=name),self.assertRaises(m.Refused):self.history()
+            path.unlink()
+        (self.fixture/"profile-b").mkdir()
+        with self.assertRaises(m.Refused):self.history()
+        (self.fixture/"profile-b").rmdir()
+        with self.assertRaises(m.Refused):b._pre_admit_path(self.fixture.parent/"other"/self.fixture.name)
+        with self.assertRaises(m.Refused):b._reconciliation_history(self.fixture,self.private)
+        self.history()
+
+    def test_closed_window_and_inventory_semantics_not_just_pins(self):
+        # Even a test-only re-pin cannot turn nonzero operations or foreign
+        # sessions, a changed owner, or falsely complete identity into proof.
+        from dataclasses import replace
+        from unittest.mock import patch
+        for key,changes in (("closed",dict(Operations=[{}])),("closed",dict(ReadOnlyRoster=dict(
+               self.closed["ReadOnlyRoster"],Participants=[{}]))),
+               ("closed",dict(OwnerObservation=dict(self.closed["OwnerObservation"],BusinessTableCount=39))),
+               ("process",dict(historicalProcessIdentityComplete=True)),
+               ("process",dict(consumedOwnedRunnerProcessCount=1)),
+               ("process",dict(unreadableCandidateShellCount=1))):
+            path,_=self.case.proof(key);old=path.read_bytes()
+            value=dict(b._pre_admit_json(old),**changes)
+            raw=m.record_bytes(value);path.write_bytes(raw);pin=hashlib.sha256(raw).hexdigest()
+            with patch.object(b,"PRE_ADMIT_CASE",replace(self.case,proof_files=tuple(
+                (k,n,pin if k==key else h) for k,n,h in self.case.proof_files))):
+                with self.subTest(changes=changes),self.assertRaises(m.Refused):self.history()
+            path.write_bytes(old)
+
+    def test_historical_admin_acl_exact_and_current_process_scope(self):
+        sid="S-1-5-21-1-2-3-4"
+        file=f"O:BAD:(A;ID;FA;;;{sid})(A;ID;FA;;;SY)"
+        directory=f"O:BAD:(A;OICIID;FA;;;{sid})(A;OICIID;FA;;;SY)"
+        self.assertTrue(b._pre_admit_legacy_acl(file,sid,False))
+        self.assertTrue(b._pre_admit_legacy_acl(directory,sid,True))
+        for bad in (file.replace("O:BA","O:"+sid),file.replace("D:","D:AI"),file.replace("FA","FR"),
+                    file+"(A;ID;FA;;;WD)",file.replace(sid,"S-1-5-21-8-7-6-5"),directory):
+            self.assertFalse(b._pre_admit_legacy_acl(bad,sid,False))
+        current="9"*40
+        snap=dict(status="VERIFIED_INTERNAL_SNAPSHOT",claimsComplete=True,snapshotVerified=True,
+            configuredOwner="pc2",repoSha=current,snapshotClaimCount=0,claims=[],snapshotDigest=H("e"))
+        self.assertEqual(b._pre_admit_current_snapshot(self.meta,snap,current),H("e"))
+        for bad in (dict(snap,claimsComplete=False),dict(snap,configuredOwner="pc1"),
+                    dict(snap,snapshotClaimCount=1,claims=[dict(claimId="9"*32,readMechanisms=[],
+                        writeMechanisms=[rr.managed.MECHANISM])])):
+            with self.assertRaises(m.Refused):b._pre_admit_current_snapshot(self.meta,bad,current)
+        self.assertTrue(b._pre_admit_process_rows_clear(self.case,[dict(Name="cmd.exe",ProcessId=15,CommandLine="cmd /c echo ok")]))
+        encoded=base64.b64encode(str(self.fixture).encode("utf-16-le")).decode()
+        for bad in (dict(Name="GmcSmeta.App.Checks.exe",ProcessId=15,CommandLine=""),
+                    dict(Name="powershell.exe",ProcessId=15,CommandLine=None),
+                    dict(Name="cmd.exe",ProcessId=15,CommandLine=str(self.fixture)),
+                    dict(Name="powershell.exe",ProcessId=15,CommandLine="powershell -EncodedCommand "+encoded),
+                    dict(Name="powershell.exe",ProcessId=15,CommandLine="powershell -EncodedCommand !!!")):
+            with self.assertRaises(m.Refused):b._pre_admit_process_rows_clear(self.case,[bad])
 
 
 if __name__=="__main__":

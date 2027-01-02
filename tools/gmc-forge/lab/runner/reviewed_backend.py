@@ -22,6 +22,7 @@ from ctypes import wintypes
 import sys
 import time
 import threading
+import subprocess
 
 import role_recipe as rr
 import run_reviewed as machine
@@ -61,8 +62,32 @@ class BackendPins:
             "nativeJ0":asdict(self.native_j0),"nativeTerminal":asdict(self.native_terminal)})
 
 
+# Both fixed Windows hosts must set owner at creation: an elevated token's
+# default owner can be Administrators even with the correct inherited DACL.
+# This helper creates only the exact output path supplied by the fixed script.
+PRIVATE_OUTPUT_PS=r"""
+function New-ManagedPrivateOutput($path) {
+    $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+    if ($null -eq $sid) {throw 'output owner'}
+    $security=[Security.AccessControl.FileSecurity]::new()
+    $security.SetOwner($sid)
+    $security.SetAccessRuleProtection($true,$false)
+    $system=[Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+    foreach ($principal in @($sid,$system)) {
+        $security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($principal,
+            [Security.AccessControl.FileSystemRights]::FullControl,[Security.AccessControl.AccessControlType]::Allow))
+    }
+    if ($PSVersionTable.PSEdition -eq 'Desktop') {
+        return [IO.FileStream]::new($path,[IO.FileMode]::CreateNew,
+            [Security.AccessControl.FileSystemRights]::Write,[IO.FileShare]::None,4096,[IO.FileOptions]::None,$security)
+    }
+    return [IO.FileSystemAclExtensions]::Create([IO.FileInfo]::new($path),[IO.FileMode]::CreateNew,
+        [Security.AccessControl.FileSystemRights]::Write,[IO.FileShare]::None,4096,[IO.FileOptions]::None,$security)
+}
+"""
+
 # Fixed data-only parameters. No script path, SQL or selector from the fixture.
-GATE_PS=r"""
+GATE_PS=PRIVATE_OUTPUT_PS+r"""
 $ErrorActionPreference='Stop'
 function CheckFile($path,$hash) {
     if ($script:portableReady) {
@@ -118,8 +143,24 @@ ROLE_PS=GATE_PS+r"""
     . $p.clear
     if (@(Get-ChildItem Env: | Where-Object Name -like 'GMC_*').Count) {throw 'env'}
     $env:ComSpec=$p.cmd
-    if ($p.preflight) {[Console]::WriteLine($p.harmless);exit 0}
-    if ([IO.File]::Exists($p.log)) {throw 'log'}
+    if ($p.preflight) {
+        # Verify the actual gated WinPS host can produce private evidence
+        # before consuming a managed attempt. No app, profile body, or SQL.
+        $proof=New-ManagedPrivateOutput $p.privateProbe
+        try {
+            $raw=[Text.Encoding]::ASCII.GetBytes($p.gateHash)
+            $proof.Write($raw,0,$raw.Length)
+            $proof.Flush($true)
+        } finally {$proof.Dispose()}
+        [Console]::WriteLine($p.harmless);exit 0
+    }
+    # The pinned launcher redirects stdout to this same path. Create an
+    # empty, explicitly owned private file ourselves before it may open it.
+    $roleRepo=Split-Path (Split-Path (Split-Path $p.launcher -Parent) -Parent) -Parent
+    $logPath=[IO.Path]::GetFullPath((Join-Path (Join-Path $roleRepo 'outputs') $p.relative))
+    if (![String]::Equals($logPath,$p.log,[StringComparison]::OrdinalIgnoreCase)) {throw 'log'}
+    $privateLog=New-ManagedPrivateOutput $p.log
+    try {$privateLog.Flush($true)} finally {$privateLog.Dispose()}
     $profileStream=[IO.File]::Open($p.profile,'Open','Read','Read')
     try {
         CheckFile $p.profile $p.profileHash
@@ -166,7 +207,7 @@ NATIVE_PS=GATE_PS+r"""
     $options.Owner=([IO.File]::ReadAllText($p.manifest)|ConvertFrom-Json).roles.a.baseline.owner
     $result=Read-ManagedJournalWindow @options
     $raw=[Text.UTF8Encoding]::new($false).GetBytes(($result|ConvertTo-Json -Compress -Depth 30))
-    $out=[IO.File]::Open($p.output,'CreateNew','Write','None')
+    $out=New-ManagedPrivateOutput $p.output
     try {$out.Write($raw);$out.Flush($true)} finally {$out.Dispose()}
     [Console]::WriteLine([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($raw)).ToLowerInvariant())
 } catch {exit 1}
@@ -226,6 +267,37 @@ def forge_client():
         return claims_client
     finally:
         sys.path.pop(0)
+
+
+def _require_new_private_path(path,private):
+    rr.lab._no_reparse(path,missing_leaf=True)
+    private(path.parent,directory=True)
+    machine.need(not path.exists() and not path.is_symlink(),"PRIVATE_ARTIFACT_ALREADY_EXISTS")
+
+
+def _new_private_stream(path,pairing,private):
+    # CREATE_NEW plus explicit owner/DACL on the original handle. The stock
+    # verifier can read security metadata even while this handle is exclusive.
+    _require_new_private_path(path,private)
+    fd=pairing.create_private_file(path)
+    try:
+        private(path)
+        return os.fdopen(fd,"wb")
+    except BaseException:
+        os.close(fd)
+        # A created marker/proof is permanent evidence, even on refusal.
+        raise
+
+
+def _write_private_record(path,value,pairing,private):
+    raw=machine.record_bytes(value)
+    machine.need(len(raw)<65536,"MARKER_TOO_LARGE")
+    with _new_private_stream(path,pairing,private) as file:
+        file.write(raw)
+        file.flush()
+        os.fsync(file.fileno())
+    private(path)
+    return hashlib.sha256(raw).hexdigest()
 
 
 def _target_owner(meta):
@@ -395,6 +467,370 @@ RECONCILIATION_MOUNTED_EXACT=dict(
                                b="474edf869e65450d57a80195a7b672cb24486f1c1cb1c3124254941a274439f3"))
 
 
+# The one reviewed PC2 pre-ADMIT refusal. This is deliberately not a generic
+# "early failure" rule. Original administrative ownership is a historical
+# defect, not permission to accept other admin-owned inputs.
+PRE_ADMIT_KIND="exact_pc2_pre_admit_one_ready"
+PRE_ADMIT_APPROVAL_SCHEMA="gmc-forge.reviewed-exact-pre-admit-reconciliation.v1"
+
+@dataclass(frozen=True)
+class ReviewedPreAdmitCase:
+    fixture: Path
+    run_name: str
+    repo_sha: str
+    claims: tuple
+    files: tuple # (relative path, sha256, historical-admin-inherited)
+    dirs: tuple # exact historical inherited-admin directories
+    proof_files: tuple # (key, fixed sibling basename, private file sha256)
+    snapshot_digest: str
+    snapshot_utc: str
+    process_utc: str
+    approval_utc: str
+    review_id: str
+    approval_scope: str
+    winps_sha: str
+
+    def pin(self,name):
+        return next(digest for path,digest,_ in self.files if path==name)
+
+    def proof(self,key):
+        name,digest=next((name,digest) for kind,name,digest in self.proof_files if kind==key)
+        return self.fixture.parent/name,digest
+
+
+_PRE_RUN="forge-run-ff694bc6bcc5483db8d25c933ca2d512"
+_PRE_FLIGHT="forge-launcher-preflight-3436096c-08e9d220"
+_PRE_EMPTY=hashlib.sha256(b"").hexdigest()
+PRE_ADMIT_CASE=ReviewedPreAdmitCase(
+    fixture=Path(r"D:\GMC-S01-Dot-Cache-20261226\forge-managed-lab-evidence\pair-974-980-3436096c-08e9d220"),
+    run_name=_PRE_RUN,repo_sha="3436096c07a8a5e04146340791d4ec1b532c48a4",
+    claims=("08e9d22069724b10acdb3bcc8b2feb43","9f3a445139b84bbe87ca71eef3272854"),
+    files=(
+        ("admission-approval.json","4d39a210311c391617bb46293acd8e069eab73358e46d6e9e1562d8e2f93a454",False),
+        ("approved-target.json","07b83eab1b63cf4aa3cc631fab2467ef8212fcd3df7a48dfbe45dbfc82435c4e",False),
+        ("coordinator-one-shot.log","0f24d0205a8422286a91ea8c85fda4a4fa39269712d0eb708c4c2fd195aa7658",True),
+        (f"forge-checkpoint-gate-{_PRE_RUN}.json","577ad0de5ec22561d790ea087bdb625239261db500ef45f235767e55fa27f68a",True),
+        (f"forge-harmless-gate-{_PRE_RUN}-a.json","0a159f43372514f0d15f4fb089db92bc23c2bc2c096337d8ce1a37995116e97f",True),
+        (f"forge-harmless-gate-{_PRE_RUN}-b.json","ed8a3b6ef86f6141af7a1ac47a5aa0e47ac677b8263b911c7d1538bfee846a56",True),
+        ("forge-lab-attempt.json","1b3a2b0cffa3f21df6a12c70998a7caf380f9f929f9353fd5e07fe15165648ec",True),
+        ("forge-lab-manifest.json","1d44918edaaf998e14dac3f91bf36d912e6902ee12deeebd18f3d3ad91fcc668",False),
+        ("managed-runtime.json","4b8f1add38da3692567f3cb01ed370e91ccf02a265be2608053d7ecc40d09d90",False),
+        ("native-checkpoint.json","bbe1b771c1ae412bbee7d4fb9fe32fca8cdc91618199c56f3caf9a122de39158",True),
+        ("owner-a.json","2d7ca875e11dd6f4edfd63686894a0216330b5d66591a485feff4f22968d9133",False),
+        ("owner-a.json.ready.json","930dd4ae2f877ee899b18cd34f99c809a77fa5a034714fd19bd9cea4883e3d42",True),
+        ("owner-b.json","147f4a6ad7e73d73ee8b8ba4ad0b350857ea43bdfa4db081d4e58920f872f21e",False),
+        ("preliminary-native-observation.json","bbe1b771c1ae412bbee7d4fb9fe32fca8cdc91618199c56f3caf9a122de39158",False),
+        ("reviewed_managed_3436096c.py","6ffff633f5e8e084a253b1099fa6e7e1082e7a36f9121e03301792d181e128cd",False),
+        ("role-a-gate.json","1e85985cc0e32f0edafbe8a3895b0866433adbaecdb0a65563f41ea802e4fdcd",True),
+        ("role-b-gate.json","aac359d0ede93bad73226a650648a65e536062496c082010b44914cc8c7c93f5",True),
+        ("run-attempt.json","26fffc0844a282cc2c1f895138c85afff4362bda9311d85bca1d962d1861dd6d",True),
+        ("start-exact-reviewed-pair.ps1","278bd9fddd22786b0ec3c2c723408854efb279548c016964435901e9d539fa5a",False),
+        (f"{_PRE_FLIGHT}/echo.log","1dbe6a86eeadf7b849bf70652fa25da5384133599390694c4dda1f7c741886c2",True),
+        (f"{_PRE_FLIGHT}/preflight-result.json","c75a7a1cc71fdcbd4c3be73e41b51f78dc49903a091351e7153fb0e1e7a0e68d",True),
+        (f"{_PRE_RUN}/role-a-start.json","9a289b9b816d2564ca7ac447eeccc77af4250f3fe4ccd46b239ed3832e9757b0",True),
+        (f"{_PRE_RUN}/role-a.log",_PRE_EMPTY,True),
+        (f"{_PRE_RUN}/role-b-start.json","57ec9fb58d65b2261a4e31f34561cf879479e5fd2b90d796a77e3c8f8877556f",True),
+        (f"{_PRE_RUN}/role-b.log",_PRE_EMPTY,True),
+        (f"{_PRE_RUN}/state.jsonl","ff137e80dfaf62cdc8dc1994d6612149f687f62ff5ae2f9a7941e872cc0f8c31",True),
+    ),
+    dirs=(_PRE_FLIGHT,_PRE_RUN,f"{_PRE_RUN}/trace-a",f"{_PRE_RUN}/trace-b"),
+    proof_files=(
+        ("closed","historic-pair-974-980-3436096c-independent-closed.json",
+         "9dc9456a6111997f5973d3d80ac80e40ac8524a1999f4d15695b8ca93a1cca12"),
+        ("snapshot","historic-pair-974-980-3436096c-snapshot-before-release.json",
+         "125d3bd28d6efec7a94805356288b8832f0cb4e0c9aef1e0475ab7a207ddb53e"),
+        ("process","historic-pair-974-980-3436096c-PC2-process-inventory.json",
+         "c76a89f46b84b21d66b1322a0a11e506af22311765302bed997a4458eb7591ef"),
+        ("approval","historic-pair-974-980-3436096c-pre-admit-approval.json",
+         "a5eead9d288384c5c570567beb1cc06c3a07f582ef3243b1d6ccc99a9b40a769"),
+    ),
+    snapshot_digest="13bdee6b5d193c48e25c0f9b5c785ed6c6f23f4afff7cb385cc223151abffb57",
+    snapshot_utc="2027-01-02T02:05:15.464540+00:00",process_utc="2027-01-02T02:13:30.5884402Z",
+    approval_utc="2027-01-02T02:14:27Z",review_id="pc2-3436096c-974-980-pre-admit-20270102",
+    approval_scope="Owner explicitly approves reconciliation of this exact stopped attempt, using independently unchanged 40/40 native tables, zero operations and sessions, no admitted SQL. Preserve all old evidence, never repeat old attempt, no product acceptance or future-launch authority by this receipt alone.",
+    winps_sha="9785001b0dcf755eddb8af294a373c0b87b2498660f724e76c4d53f9c217c7a3",
+)
+
+
+def _pre_admit_path(fixture):
+    case=PRE_ADMIT_CASE
+    if fixture==case.fixture or fixture.name==case.fixture.name:
+        machine.need(fixture==case.fixture,"PRE_ADMIT_EXACT_FIXTURE_REQUIRED")
+        return case
+    return None
+
+
+def _pre_admit_legacy_acl(descriptor,sid,directory):
+    # Literal observed legacy DACL: BA owns the object; only inherited
+    # current-user and SYSTEM full control. No AI flag, no other descriptor.
+    flags="OICIID" if directory else "ID"
+    return descriptor==f"O:BAD:(A;{flags};FA;;;{sid})(A;{flags};FA;;;SY)"
+
+
+def _pre_admit_legacy_reader(case,private,client,pairing):
+    sid=pairing.current_user_sid()
+    machine.need(sid is not None,"PRE_ADMIT_LOCAL_OWNER_UNKNOWN")
+    private(case.fixture,directory=True)
+    permitted_files={name for name,_,legacy in case.files if legacy}
+    def verify(path,directory=False):
+        private(case.fixture,directory=True)
+        rr.lab._no_reparse(path)
+        machine.need(path.is_relative_to(case.fixture) and
+                     path.relative_to(case.fixture).as_posix() in (case.dirs if directory else permitted_files) and
+                     (path.is_dir() if directory else path.is_file()) and
+                     _pre_admit_legacy_acl(client.windows_sddl(path),sid,directory),
+                     "PRE_ADMIT_HISTORICAL_ACL_REFUSED")
+    return verify
+
+
+def _pre_admit_receipt_private(case,path,private,legacy):
+    expected=case.fixture/case.run_name/RECONCILIATION_NAME
+    machine.need(path==expected,"PRE_ADMIT_RECEIPT_PATH_REFUSED")
+    def verify(candidate,directory=False):
+        if directory:
+            machine.need(candidate==expected.parent,"PRE_ADMIT_RECEIPT_PATH_REFUSED")
+            legacy(candidate,directory=True)
+        else:
+            machine.need(candidate==expected,"PRE_ADMIT_RECEIPT_PATH_REFUSED")
+            private(candidate)
+    return verify
+
+
+def _pre_admit_contents(case,private,legacy):
+    machine.need(legacy is not None,"PRE_ADMIT_HISTORICAL_READER_REQUIRED")
+    private(case.fixture,directory=True)
+    dirs=set(case.dirs)
+    files={name for name,_,_ in case.files}
+    receipt=case.run_name+"/"+RECONCILIATION_NAME
+    # Exact old directory inventory, with only one separately private
+    # reconciliation receipt permitted after it is created.
+    for name in ("",*case.dirs):
+        parent=case.fixture/name
+        if name:legacy(parent,directory=True)
+        children={p.relative_to(case.fixture).as_posix() for p in parent.iterdir()}
+        expected={x for x in dirs|files if Path(x).parent.as_posix()==(name or ".")}
+        if name==case.run_name and receipt in children:
+            private(case.fixture/receipt)
+            expected.add(receipt)
+        machine.need(children==expected,"PRE_ADMIT_UNEXPECTED_OR_MISSING_ARTIFACT")
+    result={}
+    for name,pin,old_acl in case.files:
+        path=case.fixture/name
+        reader=legacy if old_acl else private
+        rr.lab._no_reparse(path);reader(path)
+        with path.open("rb") as handle: raw=handle.read(rr.lab.MAX_METADATA+1)
+        reader(path)
+        machine.need(len(raw)<=rr.lab.MAX_METADATA and hashlib.sha256(raw).hexdigest()==pin,
+                     "PRE_ADMIT_HISTORICAL_PIN_CHANGED")
+        result[name]=raw
+    return result
+
+
+def _pre_admit_json(raw):
+    value=json.loads(raw.decode("utf-8-sig"),object_pairs_hook=rr.lab._unique_pairs)
+    machine.need(type(value) is dict,"PRE_ADMIT_OBJECT_REQUIRED")
+    return value
+
+
+def _pre_admit_proof(case,key,private):
+    path,pin=case.proof(key)
+    machine.need(machine.sha(pin) and path.parent==case.fixture.parent,
+                 "PRE_ADMIT_APPROVAL_OR_PROOF_NOT_PINNED")
+    raw,digest=_reconciliation_file(path,private)
+    machine.need(digest==pin,"PRE_ADMIT_EXTERNAL_PROOF_CHANGED")
+    return _pre_admit_json(raw),digest
+
+
+def _pre_admit_history(case,private,legacy):
+    p=rr.managed
+    raw=_pre_admit_contents(case,private,legacy)
+    load=lambda name:_pre_admit_json(raw[name])
+    record=load(rr.ATTEMPT_NAME)
+    meta=rr.managed_pair(load(rr.lab.MANIFEST))
+    claims=[meta["roles"][role]["runId"] for role in OPENING.roles]
+    target=meta["target"]
+    ident=[target[k] for k in ("databaseGuid","deployment","epoch")]
+    machine.need(_target_owner(meta)=="pc2" and target["clientMachine"]=="WIN-03810OJ4GLM" and
+        meta["productSha"]==meta["toolingSha"]==record["repoSha"]==case.repo_sha and
+        record["case"]==OPENING.case and record["once"] is True and record["synthetic"] is False and
+        record["roles"]==list(OPENING.roles) and record["roleTargets"]==OPENING.targets() and
+        record["manifestSha256"]==case.pin(rr.lab.MANIFEST) and record["claims"]==claims==list(case.claims) and
+        record["reviewedApprovalSha256"]==case.pin("admission-approval.json") and
+        record["identityGuidDeploymentEpoch"]==ident and record["runDirectoryName"]==case.run_name and
+        record["liveCheckpointSha256"]==case.pin("native-checkpoint.json") and
+        record["approvedTargetSha256"]==target["approvedTargetSha256"]==case.pin("approved-target.json") and
+        p.same(meta["roles"]["a"]["baseline"],meta["roles"]["b"]["baseline"]),
+        "PRE_ADMIT_ATTEMPT_MISMATCH")
+    marker=case.pin(rr.ATTEMPT_NAME);manifest=case.pin(rr.lab.MANIFEST)
+    projection=load("run-attempt.json")
+    machine.need(projection["OuterAttemptSha256"]==marker and projection["ManifestSha256"]==manifest and
+        projection["RepoSha"]==case.repo_sha and projection["Roles"]==list(OPENING.roles) and
+        projection["Case"]==OPENING.case and projection["RoleTargets"]==OPENING.targets() and
+        [projection[k] for k in ("DatabaseGuid","DeploymentId","Epoch")]==ident,
+        "PRE_ADMIT_PROJECTION_MISMATCH")
+    events=[_pre_admit_json(line) for line in raw[f"{case.run_name}/state.jsonl"].splitlines()]
+    steps=[("ATTEMPT_CONSUMED",None),("ROLE_START_REQUESTED","a"),("ROLE_STARTED","a"),
+           ("ROLE_START_REQUESTED","b"),("ROLE_STARTED","b"),("HOLD_CONSUMED_NO_RETRY",None)]
+    machine.need(len(events)==len(steps) and all(set(e)==({"state","utc"} if role is None else
+        {"state","utc","role"}) and (e["state"],e.get("role"))==(step,role)
+        for e,(step,role) in zip(events,steps)),"PRE_ADMIT_STATE_MISMATCH")
+    times=[_reconciliation_utc(e["utc"]) for e in events]
+    machine.need(_reconciliation_utc(record["consumedAtUtc"])<=times[0] and times==sorted(times),
+                 "PRE_ADMIT_STATE_TIME_MISMATCH")
+    # Inventory and exact pins establish absence of ALL B READY, ADMIT,
+    # MOUNTED, OBSERVE, OBSERVED, CLOSE, profiles, native late proof and terminal.
+    for role in OPENING.roles:
+        row=meta["roles"][role]
+        owner=load(row["casePayload"]["basename"])
+        machine.need(case.pin(row["casePayload"]["basename"])==row["casePayload"]["sha256"] and
+            p.same(owner,rr.owner_payload(meta,role)) and
+            load(f"{case.run_name}/role-{role}-start.json")==dict(role=role,attemptSha256=marker) and
+            not raw[f"{case.run_name}/role-{role}.log"],"PRE_ADMIT_ROLE_ARTIFACT_CHANGED")
+        gate=load(f"role-{role}-gate.json")
+        p.fields(gate,"protocol purpose gateToken case role repoSha manifestSha256 attemptSha256",
+                 "PRE_ADMIT_GATE_SCHEMA")
+        p.pin(gate["gateToken"],32,"PRE_ADMIT_GATE_PIN")
+        machine.need(gate["protocol"]==PROTOCOL and gate["purpose"]=="role" and gate["case"]==OPENING.case and
+            gate["role"]==role and gate["repoSha"]==case.repo_sha and gate["manifestSha256"]==manifest and
+            gate["attemptSha256"]==marker,"PRE_ADMIT_GATE_MISMATCH")
+    ready=load("owner-a.json.ready.json");row=meta["roles"]["a"]
+    p.fields(ready,"schema runId role casePayloadSha256 childPid childStartUtcTicks childNonce status "
+        "executableSha256 assemblySha256 createdAtUtc deadlineUtc","PRE_ADMIT_READY_SCHEMA")
+    for key in ("childPid","childStartUtcTicks"):p.number(ready[key],1,"PRE_ADMIT_PROCESS_ID")
+    p.pin(ready["childNonce"],32,"PRE_ADMIT_READY_NONCE")
+    machine.need(ready["schema"]=="gmc-forge.managed-readonly-ready.v1" and ready["status"]=="READY_NO_SQL" and
+        ready["runId"]==row["runId"] and ready["role"]=="a" and
+        ready["casePayloadSha256"]==row["casePayload"]["sha256"] and
+        ready["executableSha256"]==meta["executableSha256"] and ready["assemblySha256"]==meta["assemblySha256"] and
+        times[0]<=_reconciliation_utc(ready["createdAtUtc"])<=times[-1] and
+        _reconciliation_utc(ready["createdAtUtc"])<_reconciliation_utc(ready["deadlineUtc"]),
+        "PRE_ADMIT_READY_MISMATCH")
+    _closed_window(meta,load("native-checkpoint.json"),"checkpoint")
+    closed,closed_sha=_pre_admit_proof(case,"closed",private)
+    _closed_window(meta,closed,"closed")
+    historical,snapshot_sha=_pre_admit_proof(case,"snapshot",private)
+    p.fields(historical,"consumedMarkerSha256 independentClosedSha256 observedAtUtc snapshot",
+        "PRE_ADMIT_HISTORICAL_SNAPSHOT_SCHEMA")
+    machine.need(historical["consumedMarkerSha256"]==marker and historical["independentClosedSha256"]==closed_sha and
+        historical["observedAtUtc"]==case.snapshot_utc and times[-1]<=_reconciliation_utc(case.snapshot_utc) and
+        len(historical["snapshot"]["claims"])==2 and historical["snapshot"]["executionAllowed"] is False and
+        historical["snapshot"]["currentPass"] is False and
+        verified_pair(meta,historical["snapshot"])==case.snapshot_digest,
+        "PRE_ADMIT_HISTORICAL_PAIR_MISMATCH")
+    inventory,process_sha=_pre_admit_proof(case,"process",private)
+    expected_inventory=dict(schema="gmc-forge.pc2-closed-process-inventory.v1",observedAtUtc=case.process_utc,
+        clientMachine="WIN-03810OJ4GLM",fixture=str(case.fixture),knownAProcessId=ready["childPid"],
+        knownAStartUtcTicks=ready["childStartUtcTicks"],knownAProcessStillPresent=False,knownAIdentityExited=True,
+        historicalProcessIdentityComplete=False,appCheckProcessCount=0,consumedOwnedRunnerProcessCount=0,
+        unreadableCandidateShellCount=0,observerAncestorCount=4,currentNoLocalClients=True,noSqlOrWpfStarted=True)
+    machine.need(p.same(inventory,expected_inventory) and
+        _reconciliation_utc(case.snapshot_utc)<=_reconciliation_utc(case.process_utc),
+        "PRE_ADMIT_PROCESS_INVENTORY_MISMATCH")
+    approval,approval_sha=_pre_admit_proof(case,"approval",private)
+    expected_approval=dict(schema=PRE_ADMIT_APPROVAL_SCHEMA,fixtureName=case.fixture.name,
+        runName=case.run_name,reviewId=case.review_id,markerSha256=marker,manifestSha256=manifest,
+        historicalRepoSha=case.repo_sha,nativeBeforeSha256=case.pin("native-checkpoint.json"),
+        independentNativeClosedSha256=closed_sha,historicalRegistryArtifactSha256=snapshot_sha,
+        historicalRegistrySnapshotSha256=case.snapshot_digest,observedCurrentProcessInventorySha256=process_sha,
+        historicalProcessIdentityComplete=False,knownAIdentityExited=True,nativeNoWrite=True,
+        accepted=False,taskAcceptanceVerified=False,synthetic=False,retryAllowed=False,
+        userApprovalScope=case.approval_scope,userApprovalUtc=case.approval_utc)
+    machine.need(p.same(approval,expected_approval) and
+        _reconciliation_utc(case.process_utc)<=_reconciliation_utc(case.approval_utc),
+        "PRE_ADMIT_EXACT_APPROVAL_REQUIRED")
+    # No claim of historical B/host identity. The authenticated pair snapshot
+    # was retained AFTER HOLD, BEFORE release; it is not an ADMIT lease digest.
+    bindings=dict(historicalEvidenceKind=PRE_ADMIT_KIND,attemptSha256=marker,manifestSha256=manifest,
+        productSha=case.repo_sha,toolingSha=case.repo_sha,identityGuidDeploymentEpoch=ident,claims=claims,
+        nativeCheckpointSha256=case.pin("native-checkpoint.json"),independentNativeProofSha256=closed_sha,
+        historicalRegistryArtifactSha256=snapshot_sha,historicalRegistrySnapshotSha256=case.snapshot_digest,
+        historicalRegistryObservedUtc=case.snapshot_utc,historicalRegistryObservationPhase="after_hold_before_release",
+        processInventorySha256=process_sha,processInventoryObservedUtc=case.process_utc,
+        historicalProcessIdentityComplete=False,knownAIdentityExited=True,currentNoLocalClients=True,
+        unknownHistoricalIdentities=["a-host","b-host","b-child"],nativeNoWrite=True,
+        approvalSha256=approval_sha,reviewId=case.review_id,userApprovalUtc=case.approval_utc,
+        stateSha256=case.pin(f"{case.run_name}/state.jsonl"),projectionSha256=case.pin("run-attempt.json"),
+        historicalArtifactsSha256=machine.canonical_digest(list(case.files)),
+        historicalAclKind="exact_admin_inherited_defect_read_only",readyASha256=case.pin("owner-a.json.ready.json"))
+    return case.fixture/case.run_name,meta,bindings,[(ready["childPid"],ready["childStartUtcTicks"])],_reconciliation_utc(case.approval_utc)
+
+
+def _pre_admit_current_snapshot(meta,snapshot,current_sha):
+    digest=_reconciliation_snapshot(meta,snapshot,current_sha)
+    old={r["runId"] for r in meta["roles"].values()}
+    machine.need(not any(r["claimId"] in old or any(k==rr.managed.MECHANISM or
+        k.startswith("qa-testhome-193-") for k in r["readMechanisms"]+r["writeMechanisms"])
+        for r in snapshot["claims"]),"PRE_ADMIT_TARGET_LEASE_STILL_ACTIVE")
+    return digest
+
+
+def _pre_admit_process_rows_clear(case,rows):
+    # Current inventory is independent of historical process identity. Reject
+    # unreadable candidate shells and any exact consumed runner references.
+    shells={"powershell.exe","pwsh.exe","cmd.exe","python.exe","pythonw.exe","py.exe"}
+    apps={"gmc-smeta-next.exe","gmcsmeta.app.exe","gmcsmeta.app.checks.exe"}
+    machine.need(type(rows) is list and len(rows)<=4096,"PRE_ADMIT_PROCESS_INVENTORY_REQUIRED")
+    needles=(case.fixture.name.casefold(),case.run_name.casefold(),case.pin(rr.ATTEMPT_NAME))
+    seen=set()
+    for row in rows:
+        machine.need(type(row) is dict and set(row)=={"ProcessId","Name","CommandLine"} and
+            type(row["ProcessId"]) is int and row["ProcessId"]>0 and row["ProcessId"] not in seen and
+            isinstance(row["Name"],str),"PRE_ADMIT_PROCESS_INVENTORY_SHAPE")
+        seen.add(row["ProcessId"]);name=row["Name"].casefold()
+        machine.need(name not in apps and name in shells,"PRE_ADMIT_APP_PROCESS_STILL_ACTIVE")
+        text=row["CommandLine"]
+        machine.need(isinstance(text,str) and text and len(text)<=262144,"PRE_ADMIT_UNREADABLE_PROCESS")
+        # Managed PowerShell commands carry the fixed parameters as nested
+        # base64. Decode only bounded recognized tokens; never log their text.
+        queue=[text];decodes=0
+        while queue:
+            value=queue.pop()
+            machine.need(not any(n in value.casefold() for n in needles),"PRE_ADMIT_OWNED_RUNNER_STILL_ACTIVE")
+            tokens=re.findall(r"(?i)(?:-(?:encodedcommand|enc)\s+|FromBase64String\(\s*['\"])([A-Za-z0-9+/=]+)",value)
+            if re.search(r"(?i)(?:-encodedcommand|-enc)\s+",value):
+                machine.need(bool(tokens),"PRE_ADMIT_UNREADABLE_ENCODED_PROCESS")
+            for encoded in tokens:
+                decodes+=1
+                machine.need(decodes<=32,"PRE_ADMIT_PROCESS_ENCODING_LIMIT")
+                try:
+                    decoded=base64.b64decode(encoded,validate=True)
+                    # WinPS -EncodedCommand is UTF-16LE; nested parameters UTF-8.
+                    content=decoded.decode("utf-16-le" if b"\x00" in decoded else "utf-8")
+                except (ValueError,UnicodeError):
+                    raise machine.Refused("PRE_ADMIT_UNREADABLE_ENCODED_PROCESS") from None
+                machine.need(len(content)<len(value),"PRE_ADMIT_PROCESS_ENCODING_LIMIT")
+                queue.append(content)
+    return True
+
+
+def _pre_admit_current_processes(case):
+    machine.need(os.name=="nt" and socket.gethostname().upper()=="WIN-03810OJ4GLM",
+                 "PRE_ADMIT_CLIENT_MACHINE_REQUIRED")
+    # Read-only native local process inventory. No application, SQL, kill or
+    # policy change. Use the same hash-pinned system WinPS as the actual run.
+    directory=ctypes.create_unicode_buffer(32768)
+    length=ctypes.windll.kernel32.GetSystemDirectoryW(directory,len(directory))
+    machine.need(0<length<len(directory),"PRE_ADMIT_SYSTEM_PATH_REQUIRED")
+    shell=Path(directory.value)/"WindowsPowerShell/v1.0/powershell.exe"
+    machine.need(rr.digest(shell)==case.winps_sha,"PRE_ADMIT_SYSTEM_BINARY_CHANGED")
+    script="""$ErrorActionPreference='Stop'
+$ProgressPreference='SilentlyContinue'
+[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+$rows=@(Get-CimInstance Win32_Process -Filter "Name='GMC-Smeta-Next.exe' OR Name='GmcSmeta.App.exe' OR Name='GmcSmeta.App.Checks.exe' OR Name='powershell.exe' OR Name='pwsh.exe' OR Name='cmd.exe' OR Name='python.exe' OR Name='pythonw.exe' OR Name='py.exe'" | Select-Object Name,ProcessId,CommandLine)
+[Console]::WriteLine((ConvertTo-Json -InputObject $rows -Compress -Depth 4))
+"""
+    encoded=base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    try:
+        proc=subprocess.run([str(shell),"-NoProfile","-NonInteractive","-EncodedCommand",encoded],
+            capture_output=True,timeout=20,creationflags=0x08000000)
+        machine.need(proc.returncode==0 and not proc.stderr and len(proc.stdout)<=2097152,
+                     "PRE_ADMIT_CURRENT_PROCESS_READ_REFUSED")
+        rows=json.loads(proc.stdout.decode("utf-8-sig"),object_pairs_hook=rr.lab._unique_pairs)
+    except (OSError,ValueError,subprocess.TimeoutExpired):
+        raise machine.Refused("PRE_ADMIT_CURRENT_PROCESS_READ_REFUSED") from None
+    return _pre_admit_process_rows_clear(case,rows)
+
+
 def _reconciliation_private(fixture,repo,client,pairing):
     base=client.private_verifier(fixture,Path(repo),pairing)
     base(fixture,directory=True)
@@ -453,11 +889,14 @@ def _closed_window(meta,window,phase):
         "RECONCILIATION_NATIVE_AUTHORITY_REFUSED")
 
 
-def _reconciliation_history(fixture,private):
+def _reconciliation_history(fixture,private,legacy=None):
     """Recheck immutable historical evidence; never infer missing facts or run SQL."""
+    exact=_pre_admit_path(fixture)
+    if exact is not None:return _pre_admit_history(exact,private,legacy)
     p=rr.managed
     marker=fixture/rr.ATTEMPT_NAME
     record,attempt_sha=_reconciliation_json(marker,private)
+    machine.need(attempt_sha!=PRE_ADMIT_CASE.pin(rr.ATTEMPT_NAME),"PRE_ADMIT_EXACT_FIXTURE_REQUIRED")
     meta,manifest_sha=_reconciliation_json(fixture/rr.lab.MANIFEST,private)
     meta=rr.managed_pair(meta)
     claims=[meta["roles"][role]["runId"] for role in OPENING.roles]
@@ -691,8 +1130,8 @@ def _reconciliation_snapshot(meta,snapshot,current_sha):
     return snapshot["snapshotDigest"]
 
 
-def _read_reconciliation_receipt(fixture,private):
-    run,meta,bindings,_,observed_at=_reconciliation_history(fixture,private)
+def _read_reconciliation_receipt(fixture,private,legacy=None):
+    run,meta,bindings,_,observed_at=_reconciliation_history(fixture,private,legacy)
     receipt,_=_reconciliation_json(run/RECONCILIATION_NAME,private)
     p=rr.managed
     p.fields(receipt,"schema status case accepted taskAcceptanceVerified synthetic retryAllowed bindings "
@@ -705,6 +1144,13 @@ def _read_reconciliation_receipt(fixture,private):
     p.pin(receipt["reviewRegistryRepoSha"],40,"RECONCILIATION_REGISTRY_PIN")
     p.pin(receipt["reviewRegistrySnapshotSha256"],64,"RECONCILIATION_REGISTRY_DIGEST")
     return receipt
+
+
+def _validate_pre_admit_ledger_receipt(case,runs,private,legacy):
+    machine.need(not runs.intersection(case.claims),"CLAIM_ALREADY_CONSUMED")
+    machine.need((case.fixture/case.run_name/RECONCILIATION_NAME).is_file(),
+                 "PREVIOUS_ATTEMPT_UNRESOLVED")
+    return _read_reconciliation_receipt(case.fixture,private,legacy)
 
 
 def reconcile_consumed_readonly(fixture,store,current_sha):
@@ -720,31 +1166,37 @@ def reconcile_consumed_readonly(fixture,store,current_sha):
     from index_store import IndexStore
     machine.need(os.name=="nt" and isinstance(store,IndexStore),"RECONCILIATION_HOST_ONLY")
     fixture=rr.lab._no_reparse(Path(fixture))
-    machine.need(re.fullmatch(r"fixture-[a-f0-9]{32}",fixture.name) and not fixture.is_relative_to(Path(store.repo)),
+    exact=_pre_admit_path(fixture)
+    machine.need((exact is not None or re.fullmatch(r"fixture-[a-f0-9]{32}",fixture.name)) and not fixture.is_relative_to(Path(store.repo)),
                  "RECONCILIATION_PRIVATE_FIXTURE")
     private=_reconciliation_private(fixture,Path(store.repo),client,pairing)
-    run,meta,bindings,processes,observed_at=_reconciliation_history(fixture,private)
+    legacy=_pre_admit_legacy_reader(exact,private,client,pairing) if exact else None
+    run,meta,bindings,processes,observed_at=_reconciliation_history(fixture,private,legacy)
     # Historical PID evidence is meaningful only on the owning client host.
     _local_target_owner(meta)
     receipt_path=run/RECONCILIATION_NAME
     machine.need(not receipt_path.exists() and not receipt_path.is_symlink(),"RECONCILIATION_ALREADY_RECORDED")
     machine.need(observed_at<=machine.time_utc(),"RECONCILIATION_TIME")
     snapshot=client.read_verified_snapshot(store,current_sha)
-    digest=_reconciliation_snapshot(meta,snapshot,current_sha)
-    machine.need(all(_process_exited_or_reused(pid,start) for pid,start in processes),
+    snapshot_check=_pre_admit_current_snapshot if exact else _reconciliation_snapshot
+    digest=snapshot_check(meta,snapshot,current_sha)
+    machine.need(all(_process_exited_or_reused(pid,start) for pid,start in processes) and
+                 (exact is None or _pre_admit_current_processes(exact)),
                  "RECONCILIATION_OWNED_PROCESS_STILL_ACTIVE")
     # Recheck the exact historical artifacts and complete scope immediately before
     # recording the receipt; no process is ever killed and no claim is released.
-    machine.need(_reconciliation_history(fixture,private)[2]==bindings and
-        _reconciliation_snapshot(meta,client.read_verified_snapshot(store,current_sha),current_sha)==digest,
+    machine.need(_reconciliation_history(fixture,private,legacy)[2]==bindings and
+        snapshot_check(meta,client.read_verified_snapshot(store,current_sha),current_sha)==digest and
+        (exact is None or (all(_process_exited_or_reused(pid,start) for pid,start in processes) and
+                           _pre_admit_current_processes(exact))),
         "RECONCILIATION_EVIDENCE_OR_SCOPE_CHANGED")
     receipt=dict(schema="gmc-forge.managed-readonly-reconciliation-receipt.v1",status="RECONCILED_NO_WRITE",
         case=OPENING.case,accepted=False,taskAcceptanceVerified=False,synthetic=False,retryAllowed=False,
         bindings=bindings,reviewRegistryRepoSha=current_sha,reviewRegistrySnapshotSha256=digest,
         recordedUtc=machine.time_utc().isoformat())
-    machine.write_new(receipt_path,receipt)
-    private(receipt_path)
-    machine.need(_read_reconciliation_receipt(fixture,private)==receipt,"RECONCILIATION_RECEIPT_UNVERIFIED")
+    receipt_private=_pre_admit_receipt_private(exact,receipt_path,private,legacy) if exact else private
+    _write_private_record(receipt_path,receipt,pairing,receipt_private)
+    machine.need(_read_reconciliation_receipt(fixture,private,legacy)==receipt,"RECONCILIATION_RECEIPT_UNVERIFIED")
     return {"status":receipt["status"],"accepted":False,"retryAllowed":False,"executionAllowed":False,
             "attemptSha256":bindings["attemptSha256"],"receiptSha256":rr.digest(receipt_path,rr.lab.MAX_METADATA)}
 
@@ -950,14 +1402,65 @@ class ReviewedBackend:
         self.marker_sha=None
         if self.policy==OPENING and not self.simulated:
             client=forge_client()
-            _,pairing=client.installed()
-            self.private=client.private_verifier(self.fixture,self.a.repo,pairing)
+            _,self._private_pairing=client.installed()
+            self.private=client.private_verifier(self.fixture,self.a.repo,self._private_pairing)
             self.private(self.fixture,directory=True)
             for name in (rr.lab.MANIFEST,"owner-a.json","owner-b.json","managed-runtime.json"):
                 self.private(self.fixture/name)
 
     def _same(self,a):
         machine.need(a==self.a,"BACKEND_ADMISSION_MISMATCH")
+
+    def _managed_private_output(self):
+        return self.policy==OPENING and not self.simulated
+
+    def _require_managed_private_output(self,path):
+        # Installed live admission only; no user-selected artifact roots or
+        # synthetic adapter's authority to create private evidence elsewhere.
+        machine.need(self._managed_private_output() and os.name=="nt" and
+            self.a in machine.LIVE_ADMISSIONS and self.a.approval_sha in machine.LIVE_ADAPTER_FACTORIES and
+            self.a.run_dir.parent==self.fixture and path.parent in (self.fixture,self.a.run_dir),
+            "MANAGED_PRIVATE_OUTPUT_PATH_REFUSED")
+
+    def write_private_record(self,path,value):
+        # The state machine may write exactly these immutable record paths.
+        self._require_managed_private_output(path)
+        machine.need(path in {self.fixture/rr.ATTEMPT_NAME,
+            self.a.run_dir/"terminal-evidence-summary.json",
+            *(self.a.run_dir/f"role-{role}-start.json" for role in OPENING.roles)},
+            "MANAGED_PRIVATE_RECORD_PATH_REFUSED")
+        return _write_private_record(path,value,self._private_pairing,self.private)
+
+    def create_private_run_directory(self,path):
+        self._require_managed_private_output(path)
+        machine.need(path in {self.a.run_dir,*(self.a.run_dir/f"trace-{role}" for role in OPENING.roles)},
+                     "MANAGED_PRIVATE_DIRECTORY_PATH_REFUSED")
+        _require_new_private_path(path,self.private)
+        self._private_pairing.create_private_directory(path)
+        self.private(path,directory=True)
+
+    def open_private_state(self,path):
+        self._require_managed_private_output(path)
+        machine.need(path==self.a.run_dir/"state.jsonl","MANAGED_PRIVATE_STATE_PATH_REFUSED")
+        return _new_private_stream(path,self._private_pairing,self.private)
+
+    def _write_backend_record(self,path,value):
+        if not self._managed_private_output():
+            return machine.write_new(path,value)
+        self._require_managed_private_output(path)
+        return _write_private_record(path,value,self._private_pairing,self.private)
+
+    def _publish_private_record(self,path,value):
+        # Publish no partially written gate/signal: the private bytes and ACL
+        # are verified before atomic no-replace Windows rename.
+        self._require_managed_private_output(path)
+        _require_new_private_path(path,self.private)
+        temp=path.with_suffix(".tmp")
+        digest=self._write_backend_record(temp,value)
+        os.rename(temp,path)
+        self.private(path)
+        machine.need(rr.digest(path,65536)==digest,"PRIVATE_PUBLISHED_RECORD_CHANGED")
+        return digest
 
     def _checked_file(self,name,expected):
         file=self.fixture/name
@@ -982,6 +1485,19 @@ class ReviewedBackend:
         if purpose=="native-terminal":
             return self.a.run_dir/"native-terminal-gate.json"
         raise machine.Refused("UNKNOWN_REVIEWED_PURPOSE")
+
+    def _harmless_probe(self,role):
+        machine.need(role in OPENING.roles,"INVALID_ROLE_PHASE")
+        return self._gate_path("harmless",role).with_suffix(".owner-proof")
+
+    def _verify_harmless_owner_probe(self,role):
+        probe=self._harmless_probe(role)
+        self.private(self._gate_path("harmless",role))
+        self.private(probe)
+        raw=rr.lab._read_metadata(probe,64,"HARMLESS_OWNER_PROOF_MISSING")
+        machine.need(raw==rr.digest(self._gate_path("harmless",role),65536).encode("ascii"),
+                     "HARMLESS_OWNER_PROOF_GATE_MISMATCH")
+        return hashlib.sha256(raw).hexdigest()
 
     def _managed_argv(self,script,gate,record):
         a=self.a
@@ -1011,6 +1527,8 @@ class ReviewedBackend:
                 owner=str(self.fixture/meta["roles"][role]["casePayload"]["basename"]),ownerHash=bound[role],
                 cmd=str(self.cmd),log=str(spec.log_file),relative=log,preflight=phase=="harmless",
                 harmless=HARMLESS_MARKER.format(role=role))
+            if phase=="harmless":
+                params["privateProbe"]=str(self._harmless_probe(role))
             return managed_command(self.shell,script,params)
         machine.need(script==NATIVE_PS and phase in ("checkpoint","mounted","observed","closed")
             and rr.digest(self.pins.pwsh)==self.pins.pwsh_sha,"NATIVE_DRIVER_PIN_MISMATCH")
@@ -1039,6 +1557,14 @@ class ReviewedBackend:
                 "attemptSha256":attempt_sha}
         if self.policy==OPENING:
             record["repoSha"]=machine.managed_metadata(self.a)["toolingSha"]
+            if self._managed_private_output():
+                self._require_managed_private_output(gate)
+                _require_new_private_path(gate,self.private)
+                _require_new_private_path(gate.with_suffix(".tmp"),self.private)
+                if purpose=="harmless":
+                    probe=self._harmless_probe(role)
+                    self._require_managed_private_output(probe)
+                    _require_new_private_path(probe,self.private)
             argv=self._managed_argv(script,gate,record)
         else:
             argv=[str(self.shell),"-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass",
@@ -1046,7 +1572,8 @@ class ReviewedBackend:
         child=self.factory(argv)
         # No gate until the process belongs to the existing kill-on-close Job.
         try:
-            gate_sha=machine.write_new(gate,record)
+            gate_sha=(self._publish_private_record(gate,record) if self._managed_private_output()
+                      else machine.write_new(gate,record))
             if purpose=="role":
                 self.gate_hashes[role]=gate_sha
         except Exception:
@@ -1085,10 +1612,13 @@ class ReviewedBackend:
             self._checked_file(self.pins.wrapper,a.exact_wrapper_sha)
         marker=HARMLESS_MARKER.format(role=spec.role)
         machine.need(output.splitlines()==[marker],"REVIEWED_HARMLESS_ROLE_MARKER_MISMATCH")
+        binding={"marker":marker,"wrapper":a.exact_wrapper_sha}
+        if self._managed_private_output():
+            binding["ownerProbeSha256"]=self._verify_harmless_owner_probe(spec.role)
         return {"role":spec.role,"wrapperSha256":a.exact_wrapper_sha,"repoSha":a.repo_sha,
                 "manifestSha256":a.manifest_sha,"preflightSha256":a.preflight_sha,
                 "portableSha":True,"noApp":True,"noSql":True,
-                "proofSha256":machine.canonical_digest({"marker":marker,"wrapper":a.exact_wrapper_sha})}
+                "proofSha256":machine.canonical_digest(binding)}
 
     def _native_driver(self,pin,terminal,sessions=()):
         a=self.a
@@ -1137,6 +1667,8 @@ class ReviewedBackend:
     def revalidate(self,a,marker_sha):
         self._same(a)
         marker=self.fixture/rr.ATTEMPT_NAME
+        if self._managed_private_output():
+            self.private(marker)
         machine.need(machine.sha(marker_sha) and rr.digest(marker,65536)==marker_sha,"ATTEMPT_SHA_CHANGED")
         if self.policy!=OPENING:
             self._checked_file(self.pins.wrapper,a.exact_wrapper_sha)
@@ -1158,7 +1690,7 @@ class ReviewedBackend:
                     "RoleTargets":self.policy.targets()}
         if self.policy==OPENING:
             projection["RepoSha"]=meta["toolingSha"]
-        machine.write_new(self._projection(),projection)
+        self._write_backend_record(self._projection(),projection)
         self.marker_sha=marker_sha
         return {"recipePinSha256":pin,"wrapperSha256":a.exact_wrapper_sha,"attemptSha256":marker_sha}
 
@@ -1194,7 +1726,12 @@ class ReviewedBackend:
         path=self.fixture/f"native-{phase}.json"
         rr.lab._no_reparse(path,missing_leaf=True)
         machine.need(not path.exists() and not path.is_symlink(),"NATIVE_PROOF_ARTIFACT_ALREADY_EXISTS")
+        if self._managed_private_output():
+            self._require_managed_private_output(path)
+            _require_new_private_path(path,self.private)
         output=self._run_fixed(NATIVE_PS,[],phase,attempt_sha=self.marker_sha,timeout=80)
+        if self._managed_private_output():
+            self.private(path)
         raw=rr.lab._read_metadata(path,rr.lab.MAX_EVIDENCE,"NATIVE_PROOF_MISSING")
         proof_sha=hashlib.sha256(raw).hexdigest()
         machine.need(output.splitlines()==[proof_sha],"NATIVE_ARTIFACT_CHANGED")
@@ -1278,13 +1815,27 @@ class ReviewedBackend:
         # Reviewed fixtures are the existing one-shot ledger. A prior
         # unknown attempt on this target blocks even a different run ID.
         runs={v["runId"] for v in self.meta["roles"].values()}
+        if owner=="pc2" and not self.simulated:
+            machine.need(self.fixture.parent==PRE_ADMIT_CASE.fixture.parent,"PRE_ADMIT_ESTABLISHED_PC2_LEDGER_REQUIRED")
+        if self.fixture.parent==PRE_ADMIT_CASE.fixture.parent:
+            # Missing/renamed exact historical case cannot become an empty ledger.
+            machine.need(PRE_ADMIT_CASE.fixture.is_dir(),"PRE_ADMIT_EXACT_FIXTURE_REQUIRED")
         for entry in self.fixture.parent.iterdir():
             if not entry.is_dir():
                 continue
             rr.lab._no_reparse(entry)
             marker=entry/rr.ATTEMPT_NAME
+            exact=_pre_admit_path(entry)
+            if exact:
+                client=forge_client();_,pairing=client.installed()
+                private=_reconciliation_private(entry,self.a.repo,client,pairing)
+                legacy=_pre_admit_legacy_reader(exact,private,client,pairing)
+                _validate_pre_admit_ledger_receipt(exact,runs,private,legacy)
+                continue
             if marker.exists() or marker.is_symlink():
                 record=rr.lab._json_evidence(marker)
+                machine.need(rr.digest(marker,65536)!=PRE_ADMIT_CASE.pin(rr.ATTEMPT_NAME),
+                             "PRE_ADMIT_EXACT_FIXTURE_REQUIRED")
                 machine.need(not runs.intersection(record.get("claims",[])),"CLAIM_ALREADY_CONSUMED")
                 if record["identityGuidDeploymentEpoch"][0]==rr.managed.DB_GUID:
                     name=record["runDirectoryName"]
@@ -1395,6 +1946,8 @@ class ReviewedBackend:
             path=self._signal(role,phase)
             temp=path.with_suffix(".tmp")
             gate=self._gate_path("role",role)
+            if self._managed_private_output():
+                self.private(gate)
             machine.need(rr.digest(gate)==self.gate_hashes[role],"ROLE_GATE_CHANGED")
             now=machine.time_utc()
             if phase=="admit":
@@ -1415,9 +1968,12 @@ class ReviewedBackend:
             expiry=now+timedelta(seconds=300 if phase=="observe" else 90)
             message=dict(self.witness[role],schema=f"gmc-forge.managed-readonly-{phase}.v1",
                          deadlineUtc=expiry.isoformat().replace("+00:00","Z"),**fields)
-            self.hashes[role,phase]=machine.write_new(temp,message)
-            # Windows rename is atomic and refuses an existing destination.
-            os.rename(temp,path)
+            if self._managed_private_output():
+                self.hashes[role,phase]=self._publish_private_record(path,message)
+            else:
+                self.hashes[role,phase]=machine.write_new(temp,message)
+                # Retain the original synthetic path.
+                os.rename(temp,path)
 
     def _match_pair(self,proof,terminal):
         p=rr.managed
@@ -1498,7 +2054,15 @@ class ReviewedBackend:
                      spec.log_file==a.run_dir/f"role-{spec.role}.log" and not spec.log_file.exists() and
                      spec.trace_dir==a.run_dir/f"trace-{spec.role}" and spec.trace_dir.is_dir(),
                      "FIXED_ROLE_ATTEMPT_OR_PATH_MISMATCH")
-        claim=rr.lab._json_evidence(a.run_dir/f"role-{spec.role}-start.json")
+        claim_path=a.run_dir/f"role-{spec.role}-start.json"
+        if self._managed_private_output():
+            self.private(self.fixture/rr.ATTEMPT_NAME)
+            self.private(spec.trace_dir,directory=True)
+            self.private(claim_path)
+            self.private(self._projection())
+            self._require_managed_private_output(spec.log_file)
+            _require_new_private_path(spec.log_file,self.private)
+        claim=rr.lab._json_evidence(claim_path)
         projection=rr.lab._json_evidence(self._projection())
         machine.need(claim=={"role":spec.role,"attemptSha256":marker_sha} and
                      projection.get("OuterAttemptSha256")==marker_sha and projection.get("ManifestSha256")==a.manifest_sha and
@@ -1522,6 +2086,8 @@ class ReviewedBackend:
             self._refuse_fixed_h_child_reason(self.fixture/self.pins.wrapper,rc,stdout)
             self._checked_file(self.pins.wrapper,self.a.exact_wrapper_sha)
         # Inspect only this exact role log; never echo raw lines or credentials.
+        if self._managed_private_output():
+            self.private(spec.log_file)
         text=rr.lab._read_metadata(spec.log_file,rr.lab.MAX_EVIDENCE,"ROLE_LOG_MISSING").decode("utf-8-sig")
         if self.policy==OPENING:
             role=spec.role
