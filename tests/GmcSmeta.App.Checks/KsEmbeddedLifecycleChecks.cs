@@ -68,7 +68,10 @@ internal static class KsEmbeddedLifecycleChecks
         CheckProgressColumnsAndSelection(workspace);
         Console.WriteLine("PASS embedded KS lifecycle: linked detach, writable editor preserved, stale cleanup rejected, KS-3 disposed, suspend restores host; no SQL/windows");
         if (Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP") == "1")
+        {
             KsReportPublicationChecks.Run();
+            KsReportNavigationChecks.Run();
+        }
     }
 
     private static void CheckProgressColumnsAndSelection(ContractActsWorkspace workspace)
