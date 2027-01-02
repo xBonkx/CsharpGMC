@@ -1048,6 +1048,7 @@ internal static class Program
                 Console.WriteLine("Grid unification WPF checks passed (no SQL).");
                 return 0;
             }
+            if (args is ["--estimate-row-index-readback-check"]) { if (Environment.GetEnvironmentVariable("GMC_RATE_TEST_ISOLATED_DESKTOP") != "1" || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("GMC_SMETA_SQL_CONNECTION"))) throw new InvalidOperationException("Isolated desktop and no SQL target required"); var rowIndexApp = CreateApplication(); try { EstimateRowIndexReadbackChecks.Run(); return 0; } finally { rowIndexApp.Shutdown(); } }
             if (args.Length == 1 && args[0] == "--offline-check")
             {
                 var offline = CreateApplication();
