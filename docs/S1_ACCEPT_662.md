@@ -822,11 +822,6 @@ Windows Release `dotnet build GmcSmeta.slnx`: 454 предупреждения /
 
 - [ ] **№891 · №17, клиентская СМР в режиме «процент» проходит точечную сверку Итогов — CODE READY, live WPF NOT RUN.** `OwnExpense.Project` для `smr_percent` пересчитывает СМР из материалов и нового процента, сохраняет НДС/скидку/итог через `WithClientArticles`, а `IsOwnReadbackArticle`/`Supports`/`IsIndependentArticle`/`MatchesIndependentArticle` допускают эту статью только в режиме `percent` и только для одного подтверждённого ввода. Поле остаётся клиентским, старый маршрут полной сверки сохранён для других статей и режимов. Добавлен адресный тест `OwnTotalsClientArticleReadbackTests.OwnPercentClientArticleMatches...` (2/2 PASS), `VisibleTotalsTransportSubmitTests` уточнён до true для percent. Release-сборка `GmcSmeta.slnx` 0 ошибок. Живая SQL/WPF-приёмка не выполнялась.
 
-<a id="s01-accept-892"></a>
-
-- [ ] **№892 · №16, кэш presenter и опорного заголовка полос Сводной — CODE READY, live WPF NOT RUN.** `SummaryHeaderBands.Refresh` сохраняет `DataGridColumnHeadersPresenter` и опорный `DataGridColumnHeader`, пока они загружены, видимы и их колонка остаётся видимой; при смене источника или отсоединении кэш очищается. Пересчёт геометрии колонок, viewport, origin и отмена при недоступном presenter прежние. Проверено: Release-сборка `GmcSmeta.slnx` 0 ошибок. Полный offline-набор не запускался из-за известного несвязанного сбоя `DocumentTabScopeChecks`; живая WPF-приёмка не выполнялась.
-
-
 <a id="s01-accept-893"></a>
 
 - [ ] **№893 · Очередь КП после групповой отпускной.** Проверить несколько быстрых правок разных чисел (qty/price/work_price) одной другой простой позиции в обоих порядках. EstimateLeafProof сверяет общий исходник, непересекающиеся native writers и точный postimage каждого поля. Отказы, собственные квитанции/Undo, чужое изменение зависимостей и неподтверждённый COMMIT отдельно; повтор того же поля и связанные позиции не подключены.

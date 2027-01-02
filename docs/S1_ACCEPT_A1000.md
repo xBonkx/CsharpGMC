@@ -1573,14 +1573,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 - [ ] **A1429 — №06.3/06.4 — private manual positive act deletion and allocated charges — CODE READY (узкий набор).** Private unsigned MAIN, sum-SMR/zero discount, exact selected/remaining @-graph and explicit/automatic allocation by section including remainder, compare editor/print to kopeck; reject discrepancies and incoming references, preserve no unsupported inverse. Other modes/discounts/linked acts remain open. Live SQL not run.
 
 
-<a id="s01-accept-a1431"></a>
-
-- [ ] **A1431 — №12.6.2 — filter/sort with changing cold portions — CODE READY.** Materials changing group/sort during active filter cancels obsolete worker; exact full snapshot, one latest projection, old collection read-only until owner/editor/visit proof, shared keyed selection/scroll restore. Summary active filter/sort and narrow/zero output use the same staged binder. Ordinary warm save remains its separate path. Live timing not run.
-
-<a id="s01-accept-a1432"></a>
-
-- [ ] **A1432 — №12.6.3 — borrowed/non-native source — CODE READY.** Existing authorized exact Summary snapshot/index/labels and owner/cursor checks can feed common first viewport even with no native contiguous range; do not broaden SQL authorization or use stale borrow. Remaining Totals opening separate 12.3.2. Live WPF not run.
-
 <a id="s01-accept-a1433"></a>
 
 - [ ] **A1433 — №14.4.1 — first section insertion with local arithmetic formulas — CODE READY.** Existing first-section typed root/child receipt and inverse; named work preview uses native reader financial statistics, all local arithmetic keys (qty, sale, purchase, work price and direct child keys), admission remains exact. 63 combinations existing/new catalog proof, own Undo/Redo and refusal checks. Deep nested or dynamic cross-position IDs require 14.4.2. Live SQL not run.
@@ -1644,10 +1636,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 
 - [ ] **A1448 — №03.6 — reviewed transfer into absent/retained purchase plan — CODE READY.** Exclude unsettled donor in picker and final admission; existing typed snapshot checks raw native quantity, purchase price/formula and missing-plan membership. Atomic price+target formula and explicit own receipt/Undo preserve unrelated peer qty/formula. 03.7 unchanged.
 
-<a id="s01-accept-a1449"></a>
-
-- [ ] **A1449 — №12.7.1/12.7.2 — reuse opening financial sums — CODE READY.** Common native root contribution computed once for KP, preserving row-vs-contract rounding, accumulation order, children and OutOfKp. Materials retains exact grouped cache across view changes and fills only missing section sums; Summary reuses exact same-checkpoint ordered native Totals snapshot. Existing owner/cursor/writer guards remain. Live WPF speed separately.
-
 <a id="s01-accept-a1450"></a>
 
 - [ ] **A1450 — №13.6.3 — linked signature/reopen, properties, deletion metadata — CODE READY (узкий набор).** Exact current native legal snapshot and immutable signed peers/KS-3 ledger, linked legal properties and grouped removal metadata with fresh authority. Existing physical absence, marker and journal proof retained. Remaining linked special correction needs prior peer financial evidence; no fresh legal authority requires old full read.
@@ -1694,10 +1682,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 
 - [ ] **A1461 — №13.7.3 — expired feed history recovery — CODE READY.** Use same-snapshot minimum-valid metadata and oldest authoritative parent/cost floor; when parent expires, clear old Undo, fence stale parent and request existing authoritative reload without invalidating active drafts/own receipts. Complete fresh native witnesses can be captured without reusing stale graph. No extra normal SQL; unknown generation remains fenced. 13.7.1/2 separately.
 
-<a id="s01-accept-a1462"></a>
-
-- [ ] **A1462 — №15.4.1/2/3 — partial ordinary visible group money — CODE READY.** Shared canonical full authoritative Estimate/Totals and AcceptedMoneyImage, exact actual position slot/section identity and group membership incl hidden sibling/component. 16 cases for four SMR modes, independent row-rounding and VAT top/included, discount and native terminal basis. Substitute/missing/duplicate source refuses. Linked/area/stage separately.
-
 <a id="s01-accept-a1463"></a>
 
 - [ ] **A1463 — №12.3.3 — remaining actual KS/report/history first viewport — CODE READY.** Exact same native/fenced legacy owner and rows; active search/OnlyAct/OnlyRest/sort precomputed in detached canonical projection, actual anchor and current selection/scroll restored; shared measured staged binder for both report grids and filtered History. Never substitute placeholder. Verify deep remembered scroll and equal-key sorting in real WPF separately.
@@ -1720,10 +1704,6 @@ Windows-проверка общего пакета A1117–A1118 на exact base
 <a id="s01-accept-a1468"></a>
 
 - [ ] **A1468 — №13.7.1/2 — ordinary peer/failure/unknown exact recovery — CODE READY (узкий набор).** KP/Materials/Summary/Totals preserve exact bound unsent draft in shared recovery ledger before CancelEdit, leave successful active editor alone. Unknown ACK immediately revokes optimistic totals/tiles before journal lookup, reconcile-only no replay, exact owner/session/cursor and authoritative reread before positive history. Complex group/KS immediate forecast withdrawal and retired owner draft not globally proved.
-
-<a id="s01-accept-a1469"></a>
-
-- [ ] **A1469 — №15.7.2 — exact parent sum after direct component input — CODE READY.** Same shared ordinary full family witness in Materials preview and AcceptedMoneyImage.Summary, exact parent and sibling order/identity/name/unit/qty/price/plan/fact/procurement/rounding; common canonical FinalizeRow before/after. Unchanged contract parent price/qty, true component subtotal and закуп amount, 16 financial combinations. Unsupported deeper and area families separate.
 
 <a id="s01-accept-a1470"></a>
 

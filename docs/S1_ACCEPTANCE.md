@@ -481,7 +481,6 @@
 - <a id="s01-accept-882"></a>[№882 · Копия дерева системы и м²](S1_ACCEPT_662.md#s01-accept-882)
 - <a id="s01-accept-884"></a>[№884 · Копирование системы с этапами, м² и формулами](S1_ACCEPT_662.md#s01-accept-884)
 - <a id="s01-accept-885"></a>[№885 · Подстановка пустых закупочных цен на стандартной схеме](S1_ACCEPT_662.md#s01-accept-885)
-- <a id="s01-accept-892"></a>[№892 · Кэш заголовков полос Сводной](S1_ACCEPT_662.md#s01-accept-892)
 - <a id="s01-queue-r62"></a>[s01-queue-r62](S1_ACCEPT_500.md#s01-queue-r62)
 - <a id="s01-queue-r63"></a>[s01-queue-r63](S1_ACCEPT_500.md#s01-queue-r63)
 - <a id="s01-queue-r59"></a>[s01-queue-r59](S1_ACCEPT_500.md#s01-queue-r59)
@@ -929,8 +928,6 @@
 - 01.3/01.4/01.5 Company Materials cost_note mixed · [№A1427](S1_ACCEPT_A1000.md#s01-accept-a1427)
 - 02.6 Exact group ownership · [№A1428](S1_ACCEPT_A1000.md#s01-accept-a1428)
 - 06.3/06.4 Private payable act deletion · [№A1429](S1_ACCEPT_A1000.md#s01-accept-a1429)
-- <a id="s01-accept-a1431"></a>[№A1431 · 12.6.2 Filter/sort cold portions](S1_ACCEPT_A1000.md#s01-accept-a1431)
-- <a id="s01-accept-a1432"></a>[№A1432 · 12.6.3 Borrowed/non-native source](S1_ACCEPT_A1000.md#s01-accept-a1432)
 - 14.4.1 First section local formulas · [№A1433](S1_ACCEPT_A1000.md#s01-accept-a1433)
 
 - 01.3/01.5 Company numeric reservation→note · [№A1434](S1_ACCEPT_A1000.md#s01-accept-a1434)
@@ -947,7 +944,6 @@
 
 - 01.3/01.5 company same-row own ACK pair · [№A1447](S1_ACCEPT_A1000.md#s01-accept-a1447)
 - 03.6 purchase price/formula transfer · [№A1448](S1_ACCEPT_A1000.md#s01-accept-a1448)
-- <a id="s01-accept-a1449"></a>[№A1449 · Повторное использование финансовых сумм открытия](S1_ACCEPT_A1000.md#s01-accept-a1449)
 - 13.6.3 linked act exact legal witness · [№A1450](S1_ACCEPT_A1000.md#s01-accept-a1450)
 - 14.5.1 partial family clipboard · [№A1451](S1_ACCEPT_A1000.md#s01-accept-a1451)
 - 16.4.5.1 ordinary markup basis reuse · [№A1452](S1_ACCEPT_A1000.md#s01-accept-a1452)
@@ -966,14 +962,12 @@
 - 10.3.2 warm distinct root tails · [№A1460](S1_ACCEPT_A1000.md#s01-accept-a1460)
 
 - 13.7.3 expired history corrected parent floor · [№A1461](S1_ACCEPT_A1000.md#s01-accept-a1461)
-- <a id="s01-accept-a1462"></a>[№A1462 · 15.4.1/2/3 partial ordinary group money](S1_ACCEPT_A1000.md#s01-accept-a1462)
 - 12.3.3 remaining KS/report/history viewport · [№A1463](S1_ACCEPT_A1000.md#s01-accept-a1463)
 - 12.7.3 same-snapshot KS financial read model · [№A1464](S1_ACCEPT_A1000.md#s01-accept-a1464)
 - 14.8.2 atomic volume move between stages · [№A1465](S1_ACCEPT_A1000.md#s01-accept-a1465)
 - **№12 parent** unified actual viewport cascade · [№A1467](S1_ACCEPT_A1000.md#s01-accept-a1467); live acceptance remains separate.
 
 - 13.7.1/2 ordinary recovery · [№A1468](S1_ACCEPT_A1000.md#s01-accept-a1468)
-- <a id="s01-accept-a1469"></a>[№A1469 · 15.7.2 native component parent sums](S1_ACCEPT_A1000.md#s01-accept-a1469)
 - 10.5.1/2/3 works/system/actual fact · [№A1470](S1_ACCEPT_A1000.md#s01-accept-a1470)
 - 06.3/4 private native allocated extra deletion · [№A1471](S1_ACCEPT_A1000.md#s01-accept-a1471)
 - 14.9.2 source links own Undo/Redo · [№A1472](S1_ACCEPT_A1000.md#s01-accept-a1472)
